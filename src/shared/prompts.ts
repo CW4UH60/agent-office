@@ -59,7 +59,8 @@ const QUEUE_API = `The task queue gives each task a fresh worker in its own git 
   EOF
 - Give a task to a worker with the right job: add --role <job> (frontend, backend, qa, devops, docs, general for none in particular, or pm for a project manager, which breaks a big piece of work into chunks and hires a worker with the right job for each). Leave --role off unless whoever asked named a job: the office then reads the task and picks the job itself, a project manager included, so describe a big piece of work whole in one task rather than splitting it up yourself. A task goes to a worker with that job who's idle before a new one is hired.
 - Take a waiting task off: office-queue remove <id>
-- Move a task queued on the wrong floor (another project's work) to the right one: office-queue floors lists the building's other floors, and office-queue move <id> --floor <floor id, name or repository> moves a waiting or finished task to that floor's queue. A running one stays with its worker.`;
+- Move a task queued on the wrong floor (another project's work) to the right one: office-queue floors lists the building's other floors, and office-queue move <id> --floor <floor id, name or repository> moves a waiting or finished task to that floor's queue. A running one stays with its worker.
+- A task runs as whoever queued it, so you only take off or move the tasks of whoever you run as (anyone's, if they're an admin); the office says so when one isn't yours to change.`;
 
 /** What a board agent is told ahead of the first request typed to it. */
 function stationDefault(kind: StationKind): string {

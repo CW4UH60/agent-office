@@ -17,7 +17,8 @@ import { mayUseSecrets, openSecrets } from '../../ui/secrets';
 import { openKeys } from '../../ui/keys';
 import { openBoard } from '../../ui/boards';
 import { openCharacter } from '../../ui/character';
-import { $ } from '../../ui/dom';
+import { $, toast } from '../../ui/dom';
+import { signOut as signOutOfOffice } from '../../sign-out';
 import { forgeText } from '../../ui/forge';
 import { toggleFloorMenu } from '../../ui/floormenu';
 import { openHelp } from '../../ui/hud';
@@ -193,8 +194,7 @@ export function installHud(ctx: Ctx, core: CoreState, parts: HudParts) {
   }
 
   async function signOut() {
-    await fetch('/api/logout', { method: 'POST' }).catch(() => {});
-    location.href = '/login?out=1';
+    await signOutOfOffice({ fetch: (url, init) => fetch(url, init), leave: () => (location.href = '/login?out=1'), fail: (text) => void toast(text, 'error') });
   }
 
   function editProfile() {

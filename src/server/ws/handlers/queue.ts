@@ -4,11 +4,17 @@ import { OPEN_CODE_MODEL_MAX } from '../../../shared/providers.js';
 import { isRoleChoice } from '../../../shared/roles.js';
 import { num, str } from '../../office/input.js';
 import { moveQueueTask } from '../../queue-transfer.js';
+import { cantUseQueue, clientActor, mayChange, taskGuard } from '../../queue-auth.js';
+import type { Ctx } from '../../office/context.js';
+import type { Client } from '../../office/client.js';
 import { here } from './common.js';
 import { cantHireAs, guestHire } from '../../workers/hiring.js';
 import type { HandlerMap, ViewPieces } from './types.js';
 
 export const queueView: ViewPieces['queue'] = (_ctx, floor) => floor?.queue.state() ?? { tasks: [], maxWorkers: 0 };
+
+/** Who is on this connection now: an admin's role is asked afresh at each change, never taken from the task. */
+const actor = (ctx: Ctx, c: Client) => clientActor(ctx.meOf, c.accountId);
 
 export const queueHandlers = {
   'queue.add'(ctx, c, msg) {
@@ -33,15 +39,16 @@ export const queueHandlers = {
   },
   'queue.remove'(ctx, c, msg) {
     const floor = here(ctx, c);
-    if (floor) ctx.warn(c, floor.queue.remove(str(msg.taskId, 32)));
+    if (floor) ctx.warn(c, floor.queue.remove(str(msg.taskId, 32), taskGuard(actor(ctx, c), floor)));
   },
   'queue.move'(ctx, c, msg) {
-    ctx.floorOf(c)?.queue.move(str(msg.taskId, 32), num(msg.delta) < 0 ? -1 : 1);
+    const floor = ctx.floorOf(c);
+    if (floor) ctx.warn(c, floor.queue.move(str(msg.taskId, 32), num(msg.delta) < 0 ? -1 : 1, taskGuard(actor(ctx, c), floor)));
   },
   'queue.retry'(ctx, c, msg) {
     const floor = here(ctx, c);
-    // Back on the queue, it hires again, as whoever queued it.
-    if (floor) ctx.warn(c, floor.queue.retry(str(msg.taskId, 32)));
+    // Back on the queue, it hires again, as whoever queued it: so only they or an admin put it back.
+    if (floor) ctx.warn(c, floor.queue.retry(str(msg.taskId, 32), taskGuard(actor(ctx, c), floor)));
   },
   'queue.transfer'(ctx, c, msg) {
     const who = c.peer.name;
@@ -49,13 +56,22 @@ export const queueHandlers = {
     if (!from) return;
     const to = ctx.floors.get(str(msg.floor, 64));
     if (!to) return ctx.warn(c, 'No such floor');
-    const r = moveQueueTask(ctx, from, to, str(msg.taskId, 32), who);
+    // It keeps running as whoever queued it on the other floor too: only they or an admin move it.
+    const r = moveQueueTask(ctx, from, to, str(msg.taskId, 32), who, taskGuard(actor(ctx, c), from));
     if (typeof r === 'string') ctx.warn(c, r);
   },
   'queue.clear'(ctx, c) {
-    ctx.floorOf(c)?.queue.clear();
+    const floor = ctx.floorOf(c);
+    const me = actor(ctx, c);
+    // Everyone clears the finished tasks they may change: theirs, or everyone's for an admin.
+    if (floor && !cantUseQueue(me, floor)) floor.queue.clear(mayChange(taskGuard(me, floor)));
   },
   'queue.limit'(ctx, c, msg) {
-    ctx.floorOf(c)?.queue.setLimit(num(msg.maxWorkers));
+    const floor = ctx.floorOf(c);
+    if (!floor) return;
+    // On Operations only admins set how many of the office's own workers it keeps busy.
+    const no = cantUseQueue(actor(ctx, c), floor);
+    if (no) return ctx.warn(c, no);
+    floor.queue.setLimit(num(msg.maxWorkers));
   },
 } satisfies HandlerMap<QueueClientMsg>;

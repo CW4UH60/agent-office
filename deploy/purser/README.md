@@ -31,7 +31,7 @@ How this copy of [AgentSystemLabs/agent-office](https://github.com/AgentSystemLa
 | `create-vm.sh` | Proxmox host, root | Creates the VM from the same pinned Ubuntu image FMPP uses |
 | `bootstrap-vm.sh` | the VM, once, as `opsadmin` | Office + cloudflared + GitLab runner + sudo rule |
 | `agent-office-deploy` | the VM, root via sudo | Re-provisions from GitLab `main`; output to `/var/log/agent-office-deploy.log` |
-| `agent-office-dispatch` | the VM, root via sudo | Hands the office a task from a `dispatch` pipeline (below), or checks a visitor in from a `visit` one (`docs/visitors.md`) |
+| `agent-office-dispatch` | the VM, via sudo; becomes the office's user (`agentoffice`) at once | Hands the office a task from a `dispatch` pipeline (below), or checks a visitor in from a `visit` one (`docs/visitors.md`) |
 | `../../.gitlab-ci.yml` | runners | verify on `agent-office-verify` (Docker, LXC 104); deploy (manual) / dispatch / visit / sync-upstream (scheduled) on the VM's Protected `agent-office` runner |
 
 ## Changes from upstream
@@ -79,8 +79,18 @@ machine's own sign-ins.
 
 By hand: Build → Pipelines → **Run pipeline**, branch `main`, add the variables. How it gets in:
 the office writes a new token to `<data>/.agent-office/dispatch-token` (0600, its own user) each time
-it starts; `/usr/local/sbin/agent-office-dispatch` (root, run by the runner via sudo) reads it and
-POSTs the task to `/office/dispatch` on the office's loopback hook port. Anyone who can run pipelines
+it starts; `/usr/local/sbin/agent-office-dispatch` (run by the runner via sudo) reads it and
+POSTs the task to `/office/dispatch` on the office's loopback hook port.
+
+The office's data folder is its user's to change, so a worker (or anyone who got one to do it)
+could swap the token for a link to a root-only file and point `hook-port` at a listener of its own.
+So the wrapper reads nothing there as root: it asks systemd which user runs the office (the unit's
+`User=`, never root), becomes that user with `setpriv --no-new-privs --reset-env`, and only then reads
+the token and port. It also refuses a token or port file that's a link, isn't a regular file of that
+user's own, or (the token) is readable by anyone else or isn't 64 hex digits. The sudo rule lets the
+runner run it only bare or with `visit`. Nothing changes for the pipelines; a redeploy installs it.
+After one, `sudo -u gitlab-runner sudo -n /usr/local/sbin/agent-office-dispatch visit <<<'{"action":"help"}'`
+on the VM checks the whole path. Anyone who can run pipelines
 on `main` here (Maintainers) can send a task, as they can already deploy, but it's hired only as the
 account whose visitor code comes with it.
 

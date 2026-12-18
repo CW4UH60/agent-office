@@ -19,6 +19,9 @@ import { FLOOR_PALETTES, MAX_FLOORS, OPERATIONS, OPERATIONS_PALETTE, floorPalett
 import type { WorkerInfo } from '../src/shared/protocol.js';
 import { ROLE_META, isRoleChoice, isWorkerRole, roleFor, roleList } from '../src/shared/roles.js';
 
+/** Lets anyone change any task: these tests are about the queue, not who may (see queue-auth.test.ts). */
+const anyone = () => undefined;
+
 function temp(t: { after(fn: () => void): void }) {
   const dir = mkdtempSync(path.join(tmpdir(), 'office-operations-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -381,5 +384,5 @@ test("work queued on a project's floor can't be moved there", () => {
   assert.equal(findFloor([app, named, ops], 'Operations'), named);
   assert.match(String(findFloor([app, ops], OPERATIONS)), /No floor goes by/);
   assert.deepEqual(otherFloors([app, named, ops], app).map((f) => f.id), ['operations']);
-  assert.match(String(transferTask(app, ops, 't')), /office's own floor/);
+  assert.match(String(transferTask(app, ops, 't', anyone)), /office's own floor/);
 });

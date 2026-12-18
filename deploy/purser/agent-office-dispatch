@@ -4,12 +4,18 @@
 #
 # It hands the office a task from outside it: a JSON body on stdin (floor, prompt, from, and
 # optionally owner, provider, model, effort, worktree, desk) goes to POST /office/dispatch on the office's
-# loopback hook port, with the token the office writes for root and its own user only. The office
-# seats a new worker at a free desk on that floor, where anyone in the office can watch it.
+# loopback hook port, with the token the office writes for its own user only. The office seats a
+# new worker at a free desk on that floor, where anyone in the office can watch it.
 # Prints the office's answer; exits non-zero when the office says no.
 #
 # With `visit` as its argument it's a visitor instead (an agent working somewhere else checking in
 # for a desk, reporting, or checking out): the JSON goes to POST /office/visitors (docs/visitors.md).
+#
+# Root never reads the office's files. Everything in the office's data folder (the token, the hook
+# port, the folder itself) is the office user's to change, so as root this script only asks systemd
+# which user runs the office and becomes that user before it looks at any of them: a symlink planted
+# there can then open nothing that user couldn't open anyway, and a port it names gets nothing that
+# user doesn't already have. Run directly as the office's user it does the same, minus the switch.
 set -euo pipefail
 umask 077
 
@@ -19,22 +25,67 @@ case "${1:-dispatch}" in
   *) echo "agent-office-dispatch: dispatch (the default) or visit" >&2; exit 2 ;;
 esac
 
+die() { echo "agent-office-dispatch: $*" >&2; exit 1; }
+
+# Who runs the office: the unit's User=, which only root can change. Never root itself.
+office_user() {
+  local u
+  u=$(systemctl show agent-office -p User --value 2>/dev/null || true)
+  [[ "$u" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "the agent-office unit names no user to run as (User=$u)"
+  getent passwd "$u" >/dev/null || die "the office's user $u doesn't exist"
+  [[ "$(id -u "$u")" != 0 ]] || die "the office runs as root: refusing"
+  printf '%s' "$u"
+}
+
+if (( EUID == 0 )); then
+  # The root half: nothing here reads anything the office's user can write.
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  user=$(office_user)
+  command -v setpriv >/dev/null || die "setpriv (util-linux) is missing: refusing to go on as root"
+  exec setpriv --reuid="$user" --regid="$(id -g "$user")" --init-groups --no-new-privs --reset-env \
+    -- /bin/bash /usr/local/sbin/agent-office-dispatch "${1:-dispatch}"
+  die "couldn't become $user"
+fi
+
+# From here on it's never root.
+(( EUID != 0 )) || die "still root: refusing"
+me=$(id -un)
+[[ "$me" == "$(office_user)" ]] || die "run this as root (via sudo) or as the office's user, not $me"
+
 # The office's data folder: under AGENT_OFFICE_HOME from its unit, else the newest one under its
 # user's home.
 dir=""
 office_home=$(systemctl show agent-office -p Environment --value 2>/dev/null | tr ' ' '\n' | sed -n 's/^AGENT_OFFICE_HOME=//p' | head -1 || true)
-[[ -n "$office_home" && -s "$office_home/.agent-office/dispatch-token" ]] && dir="$office_home/.agent-office"
+[[ -n "$office_home" && -f "$office_home/.agent-office/dispatch-token" ]] && dir="$office_home/.agent-office"
 if [[ -z "$dir" ]]; then
-  run_user=$(systemctl show agent-office -p User --value 2>/dev/null || true)
-  run_home=$(getent passwd "${run_user:-agentoffice}" | cut -d: -f6 || true)
+  run_home=$(getent passwd "$me" | cut -d: -f6 || true)
   if [[ -n "$run_home" ]]; then
-    token_file=$(find "$run_home" -maxdepth 4 -path '*/.agent-office/dispatch-token' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2- || true)
+    token_file=$(find "$run_home" -maxdepth 4 -path '*/.agent-office/dispatch-token' -type f -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2- || true)
     [[ -n "$token_file" ]] && dir=$(dirname "$token_file")
   fi
 fi
-[[ -n "$dir" ]] || { echo "agent-office-dispatch: no dispatch token found. Is the office up, on a version with dispatch? (journalctl -u agent-office)" >&2; exit 1; }
-port=$(cat "$dir/hook-port" 2>/dev/null || true)
-[[ "$port" =~ ^[0-9]+$ ]] || { echo "agent-office-dispatch: no hook port in $dir/hook-port" >&2; exit 1; }
+[[ -n "$dir" ]] || die "no dispatch token found. Is the office up, on a version with dispatch? (journalctl -u agent-office)"
+real_dir=$(realpath -e -- "$dir") || die "can't resolve $dir"
+
+# Reads one of the office's files: a regular file of this user's own (not a link to one somewhere
+# else), checked on the descriptor it's read from so it can't be swapped in between. `private`
+# also wants it unreadable by anyone else. At most 4 KiB.
+read_own() {
+  local file="$real_dir/$1" private="${2:-}" fd st
+  [[ -f "$file" && ! -L "$file" ]] || die "$file isn't a plain file"
+  exec {fd}<"$file" || die "can't open $file"
+  [[ "$(readlink "/proc/self/fd/$fd")" == "$file" ]] || die "$file isn't a plain file"
+  st=$(stat -L -c '%F %u %a' "/proc/self/fd/$fd") || die "can't check $file"
+  [[ "$st" == "regular file $EUID "* || "$st" == "regular empty file $EUID "* ]] || die "$file isn't this user's own"
+  [[ -z "$private" || $(( 8#${st##* } & 8#077 )) == 0 ]] || die "$file is readable by others (want 0600)"
+  head -c 4096 <&"$fd"
+  exec {fd}<&-
+}
+
+port=$(read_own hook-port | tr -d '[:space:]')
+[[ "$port" =~ ^[0-9]{1,5}$ ]] && (( port >= 1 && port <= 65535 )) || die "no hook port in $real_dir/hook-port"
+token=$(read_own dispatch-token private | tr -d '[:space:]')
+[[ "$token" =~ ^[0-9a-f]{64}$ ]] || die "$real_dir/dispatch-token doesn't hold a dispatch token"
 
 body=$(head -c 65536)
 [[ -n "$body" ]] || { echo "agent-office-dispatch: give the task as JSON on stdin" >&2; exit 2; }
@@ -42,10 +93,11 @@ body=$(head -c 65536)
 # The token goes in a header file, never on a command line where ps would show it.
 hdr=$(mktemp)
 trap 'rm -f "$hdr"' EXIT
-printf 'Authorization: Bearer %s\n' "$(tr -d '[:space:]' <"$dir/dispatch-token")" >"$hdr"
+printf 'Authorization: Bearer %s\n' "$token" >"$hdr"
 
-out=$(printf '%s' "$body" | curl -sS --max-time 120 -H @"$hdr" -H 'Content-Type: application/json' \
+# -q first: no ~/.curlrc. Loopback only, never through a proxy.
+out=$(printf '%s' "$body" | curl -q -sS --noproxy '*' --max-time 120 -H @"$hdr" -H 'Content-Type: application/json' \
   --data-binary @- -w '\n%{http_code}' "http://127.0.0.1:$port/office/$route")
 code=${out##*$'\n'}
 printf '%s\n' "${out%$'\n'*}"
-[[ "$code" == 200 ]] || { echo "agent-office-dispatch: the office answered $code" >&2; exit 1; }
+[[ "$code" == 200 ]] || die "the office answered $code"

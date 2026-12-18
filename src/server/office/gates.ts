@@ -4,16 +4,19 @@ import type { Floor } from '../floor.js';
 import type { SignInKind } from '../../shared/protocol.js';
 import type { Ctx, Gates } from './context.js';
 import type { Client } from './client.js';
+import { clientActor, stillQueued, taskGuard } from '../queue-auth.js';
 
 /** What has to be true before something happens for someone: a sign-in of their own, a fresh base, GitHub. */
 export function gates(ctx: Ctx): Gates {
   /**
    * A worker took on GitHub issue `n` (handed over from its window, or its card dropped on the desk):
    * it moves to In progress on the board and is assigned on GitHub (see GitHub.claim), and comes off
-   * the queue so nobody else is seated for it.
+   * the queue so nobody else is seated for it: if it's theirs or they're an admin. Somebody else's
+   * waiting task for it would run as that account, so it stays, and they're told.
    */
   const takeIssue = (c: Client, floor: Floor, n: number) => {
-    floor.queue.dropIssue(n);
+    const kept = floor.queue.dropIssue(n, taskGuard(clientActor(ctx.meOf, c.accountId), floor));
+    if (typeof kept === 'string') ctx.warn(c, stillQueued(n, kept));
     const as = floor.actingAs(c.accountId);
     if (typeof as === 'string') return ctx.warn(c, `Couldn't assign issue #${n} on GitHub: ${as}`);
     void floor.github.claim(n, as).then((err) => ctx.warn(c, err && `Couldn't assign issue #${n} on GitHub: ${err}`));

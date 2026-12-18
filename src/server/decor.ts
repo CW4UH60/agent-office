@@ -1,8 +1,12 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import http from 'node:http';
+import https from 'node:https';
+import type { LookupFunction } from 'node:net';
 import { writeFileAtomic } from './atomic.js';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { refusedOutbound } from './outbound.js';
+import { REFUSED_ADDRESS, imageRefuses, pinnedLookup, refusedHost, type Refuses, type Resolve } from './outbound.js';
+import type { Session } from './auth.js';
 import { MAX_DECOR, checkImageUrl, sanitizePlacement, type Decoration } from '../shared/decor.js';
 
 /** The pictures on the office walls, saved in .agent-office/decor.json. */
@@ -74,9 +78,12 @@ export class Decor {
 
 // ---- Image proxy ------------------------------------------------------------------------------
 // Browsers only let WebGL draw an image from another site when that site sends CORS headers, and
-// most don't. So the office fetches pictures itself and serves them from its own origin. It only
-// does this for signed-in people, who can already run any command on this machine from a shell
-// worker, so fetching a link for them gives them nothing new.
+// most don't. So the office fetches pictures itself and serves them from its own origin, for
+// signed-in people only, and only when the office's own page asks (see the route in files.ts): a
+// link on another site can't make a visitor's browser ask for one.
+//
+// Only public addresses are fetched (outbound.ts), checked at every redirect and again at the moment
+// of connecting, so a name can't pass the check and then point somewhere private.
 
 export type ImageResult = { type: string; body: Buffer } | { status: number; error: string };
 
@@ -85,6 +92,12 @@ const CACHE_BYTES = 96 * 1024 * 1024;
 const CACHE_MS = 30 * 60_000;
 const TIMEOUT_MS = 12_000;
 const MAX_REDIRECTS = 5;
+const HEADERS = {
+  // No compression: the body is read as it comes.
+  'accept-encoding': 'identity',
+  accept: 'image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5',
+  'user-agent': 'Mozilla/5.0 (compatible; agent-office; +https://github.com/AgentSystemLabs/agent-office)',
+};
 
 /** Recognizes common image formats from their first bytes, for hosts that don't say. */
 function sniff(b: Buffer): string | undefined {
@@ -101,13 +114,41 @@ function sniff(b: Buffer): string | undefined {
   return undefined;
 }
 
+/** Where the proxy may connect: which addresses it refuses, and how it looks names up (tests stand in for DNS). */
+export interface ImagePolicy {
+  refuses?: Refuses;
+  resolve?: Resolve;
+}
+
 export class ImageProxy {
   private cache = new Map<string, { type: string; body: Buffer; at: number }>();
   private bytes = 0;
   private inflight = new Map<string, Promise<ImageResult>>();
+  private readonly refuses: Refuses;
+  private readonly lookup: LookupFunction;
+  /** Signs the nonce the office's page sends with every picture request (see nonce()). */
+  private readonly key = randomBytes(32);
 
-  /** `refused` says why a URL won't be fetched (this machine's own addresses), or undefined when it will. */
-  constructor(private readonly refused: (url: string) => Promise<string | undefined> = refusedOutbound) {}
+  /** By default, public addresses plus AGENT_OFFICE_IMAGE_ALLOW (see outbound.ts). */
+  constructor(policy: ImagePolicy = {}) {
+    this.refuses = policy.refuses ?? imageRefuses();
+    this.lookup = pinnedLookup(this.refuses, policy.resolve);
+  }
+
+  /**
+   * The value the office's page puts in its picture requests' X-Office-Image header: bound to who is
+   * signed in, and to this run of the office. Another site can't read it, and a link or a form can't
+   * send a header at all, so a request without it didn't come from the office's page.
+   */
+  nonce(session: Session): string {
+    return createHmac('sha256', this.key).update(`image\0${session.account?.id ?? ''}`).digest('base64url');
+  }
+
+  nonceMatches(session: Session, given: string | undefined): boolean {
+    const want = Buffer.from(this.nonce(session));
+    const got = Buffer.from(given ?? '');
+    return got.length === want.length && timingSafeEqual(got, want);
+  }
 
   get(raw: string): Promise<ImageResult> {
     const checked = checkImageUrl(raw);
@@ -128,65 +169,76 @@ export class ImageProxy {
     return p;
   }
 
+  /** One GET, connected only to addresses the policy allows. */
+  private request(at: string, signal: AbortSignal): Promise<http.IncomingMessage> {
+    const u = new URL(at);
+    const get = u.protocol === 'https:' ? https.get : http.get;
+    return new Promise((resolve, reject) => {
+      // No proxy agent and no keep-alive: each connection goes through this lookup.
+      const req = get(u, { headers: HEADERS, lookup: this.lookup, signal, agent: false }, resolve);
+      req.on('error', reject);
+    });
+  }
+
   private async fetch(url: string): Promise<ImageResult> {
     let host = new URL(url).host;
-    let res: Response;
+    let res: http.IncomingMessage;
+    const signal = AbortSignal.timeout(TIMEOUT_MS);
     try {
-      // Redirects are followed by hand, so each stop is checked like the first (see outbound.ts).
-      const signal = AbortSignal.timeout(TIMEOUT_MS);
+      // Redirects are followed by hand, so each stop is checked like the first.
       let at = url;
       for (let hops = 0; ; hops++) {
-        const refused = await this.refused(at);
+        // An address written out skips the lookup, so it's checked here; a name is checked as it's connected to.
+        const refused = refusedHost(new URL(at).hostname, this.refuses);
         if (refused) return { status: 400, error: refused };
-        res = await fetch(at, {
-          redirect: 'manual',
-          signal,
-          headers: {
-            accept: 'image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5',
-            'user-agent': 'Mozilla/5.0 (compatible; agent-office; +https://github.com/AgentSystemLabs/agent-office)',
-          },
-        });
-        const to = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+        res = await this.request(at, signal);
+        const status = res.statusCode ?? 0;
+        const to = status >= 300 && status < 400 ? res.headers.location : undefined;
         if (!to) break;
-        void res.body?.cancel().catch(() => {});
+        res.destroy();
         const next = checkImageUrl(new URL(to, at).href);
         if (hops >= MAX_REDIRECTS || 'error' in next) return { status: 502, error: `${host} sent the office in circles` };
         at = next.url;
         host = new URL(at).host;
       }
     } catch (err) {
-      const e = err as Error & { cause?: { code?: string } };
-      if (e.name === 'TimeoutError') return { status: 504, error: `${host} took too long to answer` };
-      return { status: 502, error: `Couldn't reach ${host}${e.cause?.code ? ` (${e.cause.code})` : ''}` };
+      const e = err as NodeJS.ErrnoException;
+      if (signal.aborted) return { status: 504, error: `${host} took too long to answer` };
+      if (e.code === REFUSED_ADDRESS) return { status: 400, error: `The office doesn't fetch from ${new URL(`http://${host}`).hostname}: that address is this machine or a private network` };
+      if (e.code === 'ENOTFOUND' || e.code === 'EAI_AGAIN') return { status: 400, error: `Couldn't find ${new URL(`http://${host}`).hostname}` };
+      return { status: 502, error: `Couldn't reach ${host}${e.code ? ` (${e.code})` : ''}` };
     }
-    if (!res.ok) {
-      void res.body?.cancel().catch(() => {});
-      return { status: 502, error: `${host} answered ${res.status}${res.statusText ? ` ${res.statusText}` : ''}` };
+    const status = res.statusCode ?? 0;
+    if (status < 200 || status >= 300) {
+      res.destroy();
+      return { status: 502, error: `${host} answered ${status}${res.statusMessage ? ` ${res.statusMessage}` : ''}` };
     }
-    let type = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+    const header = (name: string) => {
+      const v = res.headers[name];
+      return Array.isArray(v) ? v[0] : v;
+    };
+    let type = (header('content-type') ?? '').split(';')[0].trim().toLowerCase();
     if (type === 'text/html' || type === 'application/xhtml+xml') {
-      void res.body?.cancel().catch(() => {});
+      res.destroy();
       return { status: 415, error: 'That link is a web page, not an image. Right-click the picture and choose “Copy image address”.' };
     }
-    if (Number(res.headers.get('content-length')) > MAX_IMAGE_BYTES) {
-      void res.body?.cancel().catch(() => {});
+    if (Number(header('content-length')) > MAX_IMAGE_BYTES) {
+      res.destroy();
       return { status: 413, error: 'That image is over 15 MB. Try a smaller one.' };
     }
     const chunks: Buffer[] = [];
     let size = 0;
     try {
-      const reader = res.body!.getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
+      for await (const value of res as AsyncIterable<Buffer>) {
         size += value.length;
         if (size > MAX_IMAGE_BYTES) {
-          await reader.cancel().catch(() => {});
+          res.destroy();
           return { status: 413, error: 'That image is over 15 MB. Try a smaller one.' };
         }
-        chunks.push(Buffer.from(value));
+        chunks.push(value);
       }
     } catch {
+      if (signal.aborted) return { status: 504, error: `${host} took too long to answer` };
       return { status: 502, error: `${host} stopped sending the image halfway` };
     }
     const body = Buffer.concat(chunks);

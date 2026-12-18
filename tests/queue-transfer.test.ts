@@ -7,6 +7,9 @@ import { TaskQueue, type QueueWorkers } from '../src/server/queue.js';
 import { findFloor, moveQueueTask, otherFloors, transferTask, transferred, type TransferFloor } from '../src/server/queue-transfer.js';
 import type { AgentProvider, QueueTask, WorkerInfo } from '../src/shared/protocol.js';
 
+/** Lets anyone change any task: these tests are about the queue, not who may (see queue-auth.test.ts). */
+const anyone = () => undefined;
+
 /** A floor with a real TaskQueue on its own folder, whose workers never get going unless `room`. */
 function floor(id: string, remote: string | undefined, opts: { providers?: AgentProvider[]; maxWorkers?: number } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), `office-transfer-${id}-`));
@@ -53,7 +56,7 @@ test('a waiting task moves to the other floor as it was queued, and is saved the
   t.after(() => { a.close(); b.close(); });
   assert.equal(a.queue.add('Fix the beta login', 'Ann', 'Beta login', undefined, 'opencode', undefined, undefined, 'acct-1', 'backend'), undefined);
   const id = a.queue.state().tasks[0].id;
-  const r = transferTask(a, b, id);
+  const r = transferTask(a, b, id, anyone);
   assert.equal(typeof r, 'object');
   assert.equal(a.queue.state().tasks.length, 0);
   const [moved] = b.queue.state().tasks;
@@ -70,7 +73,7 @@ test('a moved task is seated on its new floor, not the old one', (t) => {
   const a = floor('alpha', GH_A); const b = floor('beta', GH_B, { maxWorkers: 1 });
   t.after(() => { a.close(); b.close(); });
   a.queue.add('Do beta things', 'Ann', undefined, undefined, 'claude', undefined, undefined, undefined, 'general');
-  transferTask(a, b, a.queue.state().tasks[0].id);
+  transferTask(a, b, a.queue.state().tasks[0].id, anyone);
   assert.equal(a.workers.length, 0);
   assert.equal(b.workers.length, 1);
   assert.equal(b.queue.state().tasks[0].status, 'running');
@@ -87,7 +90,7 @@ test('a finished task keeps its record, but not its worker or branch, which stay
   const done = a.queue.state().tasks[0];
   assert.equal(done.status, 'done');
   assert.equal(done.pr?.number, 12);
-  const r = transferTask(a, b, done.id);
+  const r = transferTask(a, b, done.id, anyone);
   assert.equal(typeof r, 'object');
   const [moved] = b.queue.state().tasks;
   assert.equal(moved.status, 'done');
@@ -101,7 +104,7 @@ test('a finished task keeps its record, but not its worker or branch, which stay
   assert.equal(a.queue.state().tasks.length, 0);
   // It can be requeued from there, and is seated on that floor.
   b.queue.setLimit(1);
-  assert.equal(b.queue.retry(moved.id), undefined);
+  assert.equal(b.queue.retry(moved.id, anyone), undefined);
   assert.equal(b.workers.length, 1);
 });
 
@@ -113,7 +116,7 @@ test('the issue goes with the task between floors of the same project', () => {
   const a = floor('alpha', GH_A); const b = floor('alpha-dev', 'https://github.com/acme/alpha');
   try {
     a.queue.add('Fix #3', 'Ann', undefined, 3, 'claude', undefined, undefined, undefined, 'general');
-    transferTask(a, b, a.queue.state().tasks[0].id);
+    transferTask(a, b, a.queue.state().tasks[0].id, anyone);
     assert.equal(b.queue.state().tasks[0].issue, 3);
   } finally { a.close(); b.close(); }
 });
@@ -126,10 +129,10 @@ test('what a transfer refuses leaves the task where it was', (t) => {
   a.queue.add('Opencode one', 'Ann', undefined, undefined, 'opencode', undefined, undefined, undefined, 'general');
   const [running, oc] = a.queue.state().tasks;
   assert.equal(running.status, 'running');
-  assert.match(transferTask(a, b, running.id) as string, /stop it first/);
-  assert.match(transferTask(a, b, oc.id) as string, /doesn't run opencode/);
-  assert.equal(transferTask(a, b, 'nope'), 'No such task');
-  assert.match(transferTask(a, a, oc.id) as string, /already on this floor/);
+  assert.match(transferTask(a, b, running.id, anyone) as string, /stop it first/);
+  assert.match(transferTask(a, b, oc.id, anyone) as string, /doesn't run opencode/);
+  assert.equal(transferTask(a, b, 'nope', anyone), 'No such task');
+  assert.match(transferTask(a, a, oc.id, anyone) as string, /already on this floor/);
   assert.equal(a.queue.state().tasks.length, 2);
   assert.equal(b.queue.state().tasks.length, 0);
 });
@@ -139,7 +142,7 @@ test('the other floor refuses an issue it already has waiting', (t) => {
   t.after(() => { a.close(); b.close(); });
   a.queue.add('Fix #5', 'Ann', undefined, 5, 'claude', undefined, undefined, undefined, 'general');
   b.queue.add('Fix #5 too', 'Bo', undefined, 5, 'claude', undefined, undefined, undefined, 'general');
-  assert.match(transferTask(a, b, a.queue.state().tasks[0].id) as string, /Issue #5 is already on the queue/);
+  assert.match(transferTask(a, b, a.queue.state().tasks[0].id, anyone) as string, /Issue #5 is already on the queue/);
   assert.equal(a.queue.state().tasks.length, 1);
 });
 
@@ -178,12 +181,12 @@ test('moving a task tells both floors who moved what where', (t) => {
   a.queue.add('Beta work', 'Ann', 'Beta work', undefined, 'claude', undefined, undefined, undefined, 'general');
   const toasts: [string, string][] = [];
   const office = { toastFloor: (f: TransferFloor, text: string) => void toasts.push([f.id, text]) };
-  const r = moveQueueTask(office, a, b, a.queue.state().tasks[0].id, 'The Queue agent');
+  const r = moveQueueTask(office, a, b, a.queue.state().tasks[0].id, 'The Queue agent', anyone);
   assert.equal(typeof r, 'object');
   assert.deepEqual(toasts, [
     ['alpha', '📋 The Queue agent moved “Beta work” to the beta floor'],
     ['beta', '📋 The Queue agent moved “Beta work” here from the alpha floor'],
   ]);
-  assert.equal(moveQueueTask(office, a, b, 'gone', 'Ann'), 'No such task');
+  assert.equal(moveQueueTask(office, a, b, 'gone', 'Ann', anyone), 'No such task');
   assert.equal(toasts.length, 2);
 });

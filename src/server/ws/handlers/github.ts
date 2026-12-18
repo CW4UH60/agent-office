@@ -4,6 +4,7 @@ import type { GitHubClientMsg } from '../../../shared/protocol.js';
 import { GH_COMMENT_MAX, GH_LABEL_COLOR, GH_LABEL_DESCRIPTION_MAX, GH_LABEL_MAX, GH_TITLE_MAX } from '../../../shared/protocol.js';
 import { num, str } from '../../office/input.js';
 import { here } from './common.js';
+import { ISSUE_CLOSED } from '../../queue-auth.js';
 import type { HandlerMap, ViewPieces } from './types.js';
 
 export const issuesView: ViewPieces['issues'] = (_ctx, floor) => floor?.github.issues ?? { items: [], fetchedAt: 0, loading: false };
@@ -72,7 +73,8 @@ export const githubHandlers = {
           if (error) return;
           if (kind === 'pull') return ctx.toastFloor(floor, `${who} closed PR #${n} without merging`);
           // Nobody should be seated for an issue that's closed.
-          const dropped = floor.queue.dropIssue(n);
+          // It's closed on the forge, by someone allowed to: whoever queued it, it comes off.
+          const dropped = floor.queue.dropIssue(n, ISSUE_CLOSED) === true;
           ctx.toastFloor(floor, `${who} closed issue #${n}${reason === 'not planned' ? ' as not planned' : ''}${dropped ? ' and took it off the queue' : ''}`);
         }),
       (error) => ctx.sendTo(c, { t: 'gh.closed', kind, number: n, error }),

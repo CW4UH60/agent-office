@@ -6,6 +6,7 @@ import { KEY_MANAGER, ROLE_CHOICES, isRoleChoice } from '../../shared/roles.js';
 import { readBody, send } from '../http/util.js';
 import { findFloor, moveQueueTask, otherFloors } from '../queue-transfer.js';
 import { PEOPLE_HIRE_KEYS } from '../workers/hiring.js';
+import { agentActor, taskGuard } from '../queue-auth.js';
 
 /**
  * The task queue, for the board agents (see stations.ts, which tells them how): GET lists it and the
@@ -20,6 +21,8 @@ export async function officeQueue(ctx: Ctx, req: http.IncomingMessage, res: http
   const agent = floor?.workers.authenticate(workerId, token);
   if (!floor || !agent) return send(res, 401, { error: 'Send your own AGENT_OFFICE_WORKER_ID as ?worker= and AGENT_OFFICE_HOOK_TOKEN as the bearer token' });
   if (!DESK_BY_ID.get(agent.deskId)?.station) return send(res, 403, { error: 'Only the agents standing by the boards can use the queue' });
+  // A board agent changes only the tasks whoever it runs as may (see queue-auth.ts), asked afresh each time.
+  const may = () => taskGuard(agentActor(floor.workers.ownerOf(agent.id), (a) => ctx.meOf(a).admin, !ctx.accounts.any), floor);
   const view = () => {
     const q = floor.queue.state();
     return {
@@ -30,7 +33,7 @@ export async function officeQueue(ctx: Ctx, req: http.IncomingMessage, res: http
   };
   if (req.method === 'GET') return send(res, 200, view());
   if (req.method === 'DELETE') {
-    const err = floor.queue.remove(url.searchParams.get('task') ?? '');
+    const err = floor.queue.remove(url.searchParams.get('task') ?? '', may());
     return err ? send(res, 400, { error: err }) : send(res, 200, view());
   }
   if (req.method === 'PATCH') {
@@ -42,7 +45,7 @@ export async function officeQueue(ctx: Ctx, req: http.IncomingMessage, res: http
     }
     const to = findFloor(ctx.floors.values(), str(move?.floor, 400));
     if (typeof to === 'string') return send(res, 400, { error: to });
-    const r = moveQueueTask(ctx, floor, to, str(move?.task, 32), `The ${agent.name}`);
+    const r = moveQueueTask(ctx, floor, to, str(move?.task, 32), `The ${agent.name}`, may());
     if (typeof r === 'string') return send(res, 400, { error: r });
     return send(res, 200, { ok: true, task: { id: r.id, title: r.title, status: r.status }, floor: { id: to.id, name: to.project.name } });
   }

@@ -10,6 +10,9 @@ import type { AgentChoice, MeetingRequest, WorkerInfo } from '../src/shared/prot
 import { MEETING_PATTERNS, MEETING_PATTERN_IDS, fixedRounds, isMeetingPattern } from '../src/shared/meetings.js';
 import { PROMPTS, type PromptId } from '../src/shared/prompts.js';
 
+/** A guard that lets everyone (who may is tested in meeting-auth.test.ts). */
+const anyone = () => undefined;
+
 function fixture(opts: { git?: boolean; rewritten?: Partial<Record<PromptId, string>>; officeDefault?: AgentChoice } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'office-meeting-'));
   const dataDir = path.join(dir, '.agent-office');
@@ -97,7 +100,7 @@ function fixture(opts: { git?: boolean; rewritten?: Partial<Record<PromptId, str
       room.onWorker(w);
     }
   };
-  const start = (req: Partial<MeetingRequest>) => room.start({ pattern: 'debate', prompt: 'Which cache should we use?', roles: [], ...req } as MeetingRequest, 'Ada');
+  const start = (req: Partial<MeetingRequest>) => room.start({ pattern: 'debate', prompt: 'Which cache should we use?', roles: [], ...req } as MeetingRequest, 'Ada', anyone);
   return { dir, room, workers, prompts, typed, toasts, reviews, take, settle, start, cwd, kill: (id: string) => manager.kill(id), close() { room.shutdown(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
@@ -152,7 +155,7 @@ test('a meeting has no token limit: what its workers use is added up and shown, 
   f.take(0, '# Redis');
   m = f.room.state().current!;
   assert.equal(m.status, 'done');
-  assert.equal(f.room.clear('Ada'), undefined);
+  assert.equal(f.room.clear('Ada', anyone), undefined);
   assert.match(f.room.state().past[0].summary, /Debate · 2 rounds · 60\.5M tokens · \$31\.50 · ✅ decision\.md/);
 });
 
@@ -259,7 +262,7 @@ test('in a git project the output is committed on the meeting branch, which outl
   assert.equal(git('show', `${m.worktree!.branch}:docs/decision.md`), '# Redis');
   // Notes stay out of the commit.
   assert.equal(git('show', '--name-only', '--format=', m.worktree!.branch), 'docs/decision.md');
-  assert.equal(f.room.clear('Ada'), undefined);
+  assert.equal(f.room.clear('Ada', anyone), undefined);
   for (let i = 0; i < 250 && existsSync(path.join(f.dir, m.worktree!.path)); i++) await new Promise((r) => setTimeout(r, 20));
   assert.equal(f.workers.length, 0);
   assert.ok(!existsSync(path.join(f.dir, m.worktree!.path)));
@@ -342,7 +345,7 @@ test('a pattern with a set number of rounds says so, and names them; a range is 
 test("a meeting that can't start after the last one went home leaves the room empty, with the last one on record", (t) => {
   const f = fixture(); t.after(() => f.close());
   assert.equal(f.start({ title: 'First' }), undefined);
-  assert.equal(f.room.stop('Ada'), undefined);
+  assert.equal(f.room.stop('Ada', anyone), undefined);
   const first = f.room.state().current!;
   // Someone who isn't in the meeting has taken a chair at the table.
   f.workers.push({ ...f.workers[0], id: 'outsider', deskId: first.seats[0].deskId, meeting: undefined });

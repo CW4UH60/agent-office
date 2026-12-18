@@ -1,5 +1,5 @@
 // Pictures people hang on the office walls. The server keeps the list; every browser draws them
-// in frames, loading each image through the office (GET /api/image), so any image host works.
+// in frames, loading each image through the office (GET /api/image), so any public image host works.
 
 import { FLOOR, LOFT, WALL_HEIGHT } from './layout.js';
 

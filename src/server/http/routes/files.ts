@@ -1,5 +1,6 @@
 // Files a floor's windows show or take: pictures on the walls and the whiteboard, files dropped into
 // a terminal, changed pictures in the Changes window, and the bookshelf's Markdown.
+import type http from 'node:http';
 import type { Floor } from '../../floor.js';
 import { WB_MAX_FILE_BYTES } from '../../../shared/whiteboard.js';
 import { DROP_MAX_BYTES } from '../../../shared/drops.js';
@@ -11,13 +12,43 @@ import type { Route } from '../router.js';
 // Which floor a request is about: its boards and its workers.
 export const floorParam = (ctx: Ctx, url: URL): Floor | undefined => ctx.floors.get(url.searchParams.get('floor') ?? '');
 
+/** The header the office's page sends its picture requests with (see ImageProxy.nonce). */
+export const IMAGE_NONCE_HEADER = 'x-office-image';
+
+/**
+ * Whether a request for a picture can only have come from the office's own page, by its Fetch
+ * Metadata: a browser that sends Sec-Fetch-Site must say same-origin (not another site, and not
+ * "none", a link opened from an email or a chat app), and it must be a fetch, not a navigation.
+ */
+function fromOfficePage(req: http.IncomingMessage): boolean {
+  const site = req.headers['sec-fetch-site'];
+  return (site === undefined || site === 'same-origin') && req.headers['sec-fetch-mode'] !== 'navigate';
+}
+
 export const fileRoutes = {
+  imageNonce: {
+    method: 'GET',
+    path: '/api/image/nonce',
+    auth: 'session',
+    handle(ctx, { req, res, session }) {
+      // The page asks once, then sends it with every picture. Another site can't read the answer.
+      if (!fromOfficePage(req)) return send(res, 403, { error: 'Only from the office itself' });
+      return send(res, 200, { header: IMAGE_NONCE_HEADER, nonce: ctx.images.nonce(session) });
+    },
+  },
   image: {
     method: 'GET',
     path: '/api/image',
     auth: 'session',
-    async handle(ctx, { res, url }) {
-      // A picture on the wall, fetched by the office so the 3D view can draw it (see decor.ts).
+    async handle(ctx, { req, res, url, session }) {
+      // A picture on the wall, fetched by the office so the 3D view can draw it (see decor.ts). Only
+      // for the office's own page: a link to here on another site, followed by a signed-in browser
+      // (which SameSite=Lax sends the cookie with), would otherwise make the office fetch for it.
+      if (!fromOfficePage(req)) return send(res, 403, { error: 'Only from the office itself' });
+      const given = req.headers[IMAGE_NONCE_HEADER];
+      if (!ctx.images.nonceMatches(session, typeof given === 'string' ? given : undefined)) {
+        return send(res, 403, { error: 'Reload the office to load pictures', nonce: 'stale' });
+      }
       const r = await ctx.images.get(url.searchParams.get('url') ?? '');
       if ('error' in r) return send(res, r.status, { error: r.error });
       res.writeHead(200, {

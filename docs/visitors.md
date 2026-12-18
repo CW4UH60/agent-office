@@ -153,7 +153,9 @@ maintainers can read the variable. After **Make a new code**, update the variabl
 `<data>/.agent-office/dispatch-token` as the bearer token, and the same fields as JSON (`action`,
 `key`, `floor`, `from`, `status`, `task`, `activity`, `note`, `pr`, and `to` and `message` for
 `tell`). That's what the pipeline does,
-through `sudo agent-office-dispatch visit`.
+through `sudo agent-office-dispatch visit`, which becomes the office's user before it reads the token
+or the port, and refuses either if it's a link or not that user's own file
+(see [`deploy/purser/README.md`](../deploy/purser/README.md#sending-the-office-a-task)).
 
 ### Checking in as yourself, through Cloudflare Access
 

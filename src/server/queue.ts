@@ -13,6 +13,7 @@ import { REUSE_START_MS, firstLine, idleWorkerFor, taskLabel as label } from './
 import { isBusy, workerPr, type WorkerPr } from '../shared/status.js';
 import { cantHire, type OfficeHire } from './workers/hiring.js';
 import type { QueueEvents, QueueWorkers } from './queue-types.js';
+import type { TaskGuard } from './queue-auth.js';
 
 export type { QueueEvents, QueueWorkers } from './queue-types.js';
 
@@ -163,9 +164,12 @@ export class TaskQueue {
     void asked.then((m) => settle(m.role), () => settle(roleFor(text)));
   }
 
-  remove(taskId: string): string | undefined {
+  /** Takes a task off. `may` says whether whoever asks can (see queue-auth.ts), as do move, retry and clear. */
+  remove(taskId: string, may: TaskGuard): string | undefined {
     const t = this.tasks.find((x) => x.id === taskId);
     if (!t) return 'No such task';
+    const no = may(t);
+    if (no) return no;
     if (t.status === 'running') return `${t.workerName ?? 'Its worker'} is on it — send the worker home to stop it`;
     this.tasks.splice(this.tasks.indexOf(t), 1);
     this.changed();
@@ -173,32 +177,42 @@ export class TaskQueue {
     return undefined;
   }
 
-  /** Takes a closed issue's waiting task off the queue (a running one carries on). Returns whether there was one. */
-  dropIssue(issue: number): boolean {
+  /**
+   * Takes an issue's waiting task off the queue (a running one carries on), if `may` says whoever asks
+   * can: a worker took the issue on, or (ISSUE_CLOSED) it was closed. Returns whether there was one, or
+   * why it stays.
+   */
+  dropIssue(issue: number, may: TaskGuard): boolean | string {
     const i = this.tasks.findIndex((t) => t.issue === issue && t.status === 'queued');
     if (i < 0) return false;
+    const no = may(this.tasks[i]);
+    if (no) return no;
     this.tasks.splice(i, 1);
     this.changed();
     return true;
   }
 
   /** Moves a queued task one place up (-1) or down (+1) among the queued tasks. */
-  move(taskId: string, delta: -1 | 1) {
+  move(taskId: string, delta: -1 | 1, may: TaskGuard): string | undefined {
     const queued = this.tasks.filter((t) => t.status === 'queued');
     const i = queued.findIndex((t) => t.id === taskId);
     const j = i + delta;
     if (i < 0 || j < 0 || j >= queued.length) return;
+    const no = may(queued[i]);
+    if (no) return no;
     const a = this.tasks.indexOf(queued[i]);
     const b = this.tasks.indexOf(queued[j]);
     [this.tasks[a], this.tasks[b]] = [this.tasks[b], this.tasks[a]];
     this.changed();
-    this.pump();
+    this.pump();    return undefined;
   }
 
   /** Puts a finished task back at the end of the queue. */
-  retry(taskId: string): string | undefined {
+  retry(taskId: string, may: TaskGuard): string | undefined {
     const t = this.tasks.find((x) => x.id === taskId);
     if (!t) return 'No such task';
+    const no = may(t);
+    if (no) return no;
     if (t.status !== 'done') return 'That task is still on the queue';
     if (t.issue !== undefined && this.tasks.some((x) => x !== t && x.issue === t.issue && x.status !== 'done')) return `Issue #${t.issue} is already on the queue`;
     this.tasks.splice(this.tasks.indexOf(t), 1);
@@ -209,10 +223,10 @@ export class TaskQueue {
     return undefined;
   }
 
-  /** Forgets the finished tasks. */
-  clear() {
+  /** Forgets the finished tasks that `mine` picks out (whoever asks may only clear what they may change). */
+  clear(mine: (t: QueueTask) => boolean) {
     const before = this.tasks.length;
-    this.tasks = this.tasks.filter((t) => t.status !== 'done');
+    this.tasks = this.tasks.filter((t) => t.status !== 'done' || !mine(t));
     if (this.tasks.length !== before) this.changed();
   }
 

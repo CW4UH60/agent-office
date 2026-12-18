@@ -64,3 +64,21 @@ agent-office tunnel [office@address | url] [--port <n>] [--office-port <n>] [--n
   the worker stops it. Given an SSH address it opens the tunnel to the office too.
   See docs/tunnel.md.
 ```
+
+## Pictures from a private network
+
+The office fetches each picture hung on a wall itself (`/api/image`), so it only fetches from public internet addresses. A link to this machine, a private network (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), carrier-grade NAT or Tailscale (`100.64.0.0/10`), or any other special-purpose range is refused, whether it's written as an address or as a name that resolves to one, and at every redirect.
+
+If your team's pictures live on an intranet wiki or a NAS, an administrator can open just those addresses with `AGENT_OFFICE_IMAGE_ALLOW`, a list of addresses and CIDR ranges separated by spaces or commas, set where the office starts:
+
+```bash
+AGENT_OFFICE_IMAGE_ALLOW="192.168.1.20 10.20.0.0/16 fd00:1::/64" agent-office
+```
+
+- Name only the hosts you mean. Anyone signed in can hang a picture from any address you list, and the office fetches it from its own machine.
+- This machine (`127.0.0.0/8`, `::1`) and link-local addresses (`169.254.0.0/16`, where clouds keep their metadata service, and `fe80::/10`) stay refused even when listed.
+- An IPv4 address written as IPv6 (`::ffff:10.0.0.5`, `64:ff9b::a00:5`) counts as the IPv4 address: list the IPv4 range to open it. An IPv6 range never opens IPv4 space, and the deprecated IPv4-compatible (`::10.0.0.5`) and SIIT (`::ffff:0:10.0.0.5`) forms are never opened.
+- A range wider than `/8` (IPv4) or `/16` (IPv6) is refused, and so is anything that isn't an address or range. If the list has a mistake, the office says so in its log at start and opens nothing.
+- It's read when the office starts: restart the office after changing it.
+
+The team webhook (`--webhook`) isn't held to this list: it may point at a private network, just never this machine or a link-local address.

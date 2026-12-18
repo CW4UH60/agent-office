@@ -1,7 +1,7 @@
 // The loopback-only server for the workers' own calls: their agents' hook events, and the office's
 // queue and workers for the board agents and the office-workers command. Also tasks dispatched to
 // the office from outside it (office-dispatch.ts), and agents working elsewhere checking in for a
-// desk (office-visitors.ts), with a token only root and the office can read.
+// desk (office-visitors.ts), with a token only the office's user can read.
 import http from 'node:http';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';

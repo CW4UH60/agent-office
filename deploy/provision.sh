@@ -530,11 +530,12 @@ fi
 # purser.cloud: a Cloudflare tunnel on this machine (deploy/purser/) is the same kind of proxy.
 [[ -f /etc/agent-office/trust-proxy ]] && PROXY_ARGS=" --trust-proxy"
 # purser.cloud: the GitLab runner may hand the office a task (deploy/purser/agent-office-dispatch),
-# the same way it may run agent-office-deploy: exactly that one root wrapper, via sudo.
+# the same way it may run agent-office-deploy: exactly that one wrapper, via sudo, with no argument
+# or `visit`. Started as root, it becomes the office's user before it reads anything of the office's.
 dispatch_src="$(dirname "${BASH_SOURCE[0]}")/purser/agent-office-dispatch"
 if [[ -f /etc/agent-office/trust-proxy && -f "$dispatch_src" ]]; then
   sudo install -m 755 -o root -g root "$dispatch_src" /usr/local/sbin/agent-office-dispatch
-  echo 'gitlab-runner ALL=(root) NOPASSWD: /usr/local/sbin/agent-office-dispatch' |
+  echo 'gitlab-runner ALL=(root) NOPASSWD: /usr/local/sbin/agent-office-dispatch "", /usr/local/sbin/agent-office-dispatch visit' |
     sudo tee /etc/sudoers.d/agent-office-dispatch >/dev/null
   sudo chmod 440 /etc/sudoers.d/agent-office-dispatch
   sudo visudo -cqf /etc/sudoers.d/agent-office-dispatch || sudo rm -f /etc/sudoers.d/agent-office-dispatch

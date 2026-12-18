@@ -4,7 +4,16 @@ import { OPEN_CODE_MODEL_MAX } from '../../../shared/providers.js';
 import { str } from '../../office/input.js';
 import { here } from './common.js';
 import { cantHireAs, guestHire } from '../../workers/hiring.js';
+import { cantSendHome } from '../../office/access.js';
+import { meetingGuard, type MeetingAct, type MeetingGuard } from '../../meeting-auth.js';
+import type { Floor } from '../../floor.js';
+import type { Ctx } from '../../office/context.js';
+import type { Client } from '../../office/client.js';
 import type { HandlerMap, ViewPieces } from './types.js';
+
+/** Whether whoever is on `c` may stop or clear `floor`'s meeting: asked when the room acts, with their role as it is then. */
+const guard = (ctx: Ctx, c: Client, floor: Floor, act: MeetingAct): MeetingGuard =>
+  meetingGuard(() => ({ account: c.accountId, admin: ctx.meOf(c.accountId).admin }), floor, (info) => cantSendHome(ctx, c, { floor, info }), act);
 
 export const meetingView: ViewPieces['meeting'] = (_ctx, floor) => floor?.meetings.state() ?? { current: null, past: [] };
 
@@ -35,16 +44,16 @@ export const meetingHandlers = {
       model: msg.model === undefined ? undefined : str(msg.model, OPEN_CODE_MODEL_MAX + 1),
       effort: isAgentEffort(msg.effort) ? msg.effort : undefined,
     };
-    ctx.withSignIn(c, ctx.claudeFor(request.provider ?? floor.workers.officeDefault.provider), () => ctx.withFreshBase(c, floor, () => ctx.warn(c, floor.meetings.start(request, who, c.accountId, guestHire(c.accountId)))));
+    ctx.withSignIn(c, ctx.claudeFor(request.provider ?? floor.workers.officeDefault.provider), () => ctx.withFreshBase(c, floor, () => ctx.warn(c, floor.meetings.start(request, who, guard(ctx, c, floor, 'clear'), c.accountId, guestHire(c.accountId)))));
   },
   'meeting.stop'(ctx, c) {
     const who = c.peer.name;
     const floor = here(ctx, c);
-    if (floor) ctx.warn(c, floor.meetings.stop(who));
+    if (floor) ctx.warn(c, floor.meetings.stop(who, guard(ctx, c, floor, 'stop')));
   },
   'meeting.clear'(ctx, c) {
     const who = c.peer.name;
     const floor = here(ctx, c);
-    if (floor) ctx.warn(c, floor.meetings.clear(who));
+    if (floor) ctx.warn(c, floor.meetings.clear(who, guard(ctx, c, floor, 'clear')));
   },
 } satisfies HandlerMap<MeetingClientMsg>;

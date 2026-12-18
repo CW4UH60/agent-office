@@ -15,6 +15,9 @@ import { PROMPTS, PROMPT_GROUPS } from '../src/shared/prompts.js';
 import type { GhPull, QueueTask, WorkerInfo } from '../src/shared/protocol.js';
 import { ROLE_CHOICES, ROLE_META, ROLE_WAIT, TASK_ROLES, WORKER_ROLES, isWorkerRole, roleFor, roleList } from '../src/shared/roles.js';
 
+/** Lets anyone change any task: these tests are about the queue, not who may (see queue-auth.test.ts). */
+const anyone = () => undefined;
+
 test("without the model, a task's own words say which job it calls for", () => {
   assert.equal(roleFor('Make the settings modal responsive and fix the button styling'), 'frontend');
   assert.equal(roleFor('Add an API endpoint that returns the user schema from the database'), 'backend');
@@ -126,7 +129,7 @@ test('the queue hires a worker with the job its task was given, and keeps it thr
   assert.deepEqual(q.state().tasks.map((x) => x.role), ['frontend', undefined]);
   workers[0].status = 'done';
   q.onWorker(workers[0]);
-  q.retry(q.state().tasks[0].id);
+  q.retry(q.state().tasks[0].id, anyone);
   assert.equal(workers[2].role, 'frontend');
   q.shutdown();
   const again = new TaskQueue(dir, manager, false, events);

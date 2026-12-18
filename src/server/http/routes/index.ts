@@ -41,6 +41,7 @@ export const routes: readonly Route[] = [
   machineKeyRoutes.change,
   machineKeyRoutes.cloudflare,
   agentRoutes.models,
+  fileRoutes.imageNonce,
   fileRoutes.image,
   fileRoutes.whiteboardFile,
   fileRoutes.termDrop,

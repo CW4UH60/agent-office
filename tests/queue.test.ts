@@ -6,6 +6,9 @@ import path from 'node:path';
 import { CARRIED_IDLE_MS, SETTLE_MS, TaskQueue, type QueueWorkers } from '../src/server/queue.js';
 import type { AgentEffort, AgentProvider, GhPull, WorkerInfo } from '../src/shared/protocol.js';
 
+/** Lets anyone change any task: these tests are about the queue, not who may (see queue-auth.test.ts). */
+const anyone = () => undefined;
+
 function fixture(defaultProvider: AgentProvider = 'claude') {
   const dir = mkdtempSync(path.join(tmpdir(), 'office-queue-'));
   const workers: WorkerInfo[] = [];
@@ -54,7 +57,7 @@ test('queue seats the selected provider and preserves it through completion and 
   assert.equal(q.state().tasks[0].status, 'running');
   f.workers[0].status = 'done'; q.onWorker(f.workers[0]);
   assert.equal(q.state().tasks[0].outcome, 'done');
-  q.retry(q.state().tasks[0].id);
+  q.retry(q.state().tasks[0].id, anyone);
   assert.equal(f.workers[1].provider, 'opencode');
 });
 
@@ -76,7 +79,7 @@ test('queued Pi model and thinking survive restart and retry', (t) => {
   assert.deepEqual([first.provider, first.model, first.effort], ['pi', 'openai/gpt-4.1', 'high']);
   first.status = 'done'; restored.onWorker(first);
   const task = restored.state().tasks[0];
-  assert.equal(restored.retry(task.id), undefined);
+  assert.equal(restored.retry(task.id, anyone), undefined);
   assert.deepEqual([f.workers[1].provider, f.workers[1].model, f.workers[1].effort], ['pi', 'openai/gpt-4.1', 'high']);
 });
 
@@ -92,7 +95,7 @@ test('queued Cursor model survives restart and retry', (t) => {
   assert.deepEqual([first.provider, first.model, first.effort], ['cursor', 'claude-opus-4-8[effort=high]', undefined]);
   first.status = 'done'; restored.onWorker(first);
   const task = restored.state().tasks[0];
-  assert.equal(restored.retry(task.id), undefined);
+  assert.equal(restored.retry(task.id, anyone), undefined);
   assert.deepEqual([f.workers[1].provider, f.workers[1].model, f.workers[1].effort], ['cursor', 'claude-opus-4-8[effort=high]', undefined]);
 });
 
@@ -121,7 +124,7 @@ test('queue preserves the selected OpenCode model through seating, retry, and re
   assert.equal(f.workers[0].model, 'openai/gpt-5/nested');
   assert.equal(q.state().tasks[0].model, 'openai/gpt-5/nested');
   f.workers[0].status = 'done'; q.onWorker(f.workers[0]);
-  q.retry(q.state().tasks[0].id);
+  q.retry(q.state().tasks[0].id, anyone);
   assert.equal(f.workers[1].model, 'openai/gpt-5/nested');
 
   q.setLimit(0);
@@ -141,7 +144,7 @@ test('queue seats a DeepSeek Harness task with its opaque model and effort, thro
   assert.equal(f.workers[0].model, 'deepseek-v4-pro');
   assert.equal(f.workers[0].effort, 'high');
   f.workers[0].status = 'done'; q.onWorker(f.workers[0]);
-  q.retry(q.state().tasks[0].id);
+  q.retry(q.state().tasks[0].id, anyone);
   assert.equal(f.workers[1].model, 'deepseek-v4-pro');
   assert.equal(f.workers[1].effort, 'high');
 
@@ -175,7 +178,7 @@ test('queue preserves a Grok model and effort through seating, retry, and restar
   assert.equal(q.state().tasks[0].model, 'grok-4.6');
   assert.equal(q.state().tasks[0].effort, 'high');
   f.workers[0].status = 'done'; q.onWorker(f.workers[0]);
-  q.retry(q.state().tasks[0].id);
+  q.retry(q.state().tasks[0].id, anyone);
   assert.equal(f.workers[1].model, 'grok-4.6');
   assert.equal(f.workers[1].effort, 'high');
 
@@ -197,7 +200,7 @@ test('queue preserves a Muse model and effort through seating, retry, and restar
   assert.equal(q.state().tasks[0].model, 'muse-spark-1.3-contributor');
   assert.equal(q.state().tasks[0].effort, 'high');
   f.workers[0].status = 'done'; q.onWorker(f.workers[0]);
-  q.retry(q.state().tasks[0].id);
+  q.retry(q.state().tasks[0].id, anyone);
   assert.equal(f.workers[1].model, 'muse-spark-1.3-contributor');
   assert.equal(f.workers[1].effort, 'high');
 
@@ -228,7 +231,7 @@ test('queue preserves a Claude model and effort through seating, retry, and rest
   assert.equal(q.state().tasks[0].model, 'haiku');
   assert.equal(q.state().tasks[0].effort, 'low');
   f.workers[0].status = 'done'; q.onWorker(f.workers[0]);
-  q.retry(q.state().tasks[0].id);
+  q.retry(q.state().tasks[0].id, anyone);
   assert.equal(f.workers[1].model, 'haiku');
   assert.equal(f.workers[1].effort, 'low');
 
@@ -276,7 +279,7 @@ test('the queue does not celebrate a task that stopped short, or one taken off i
   assert.equal(q.state().tasks[0].outcome, 'exited');
   q.setLimit(0);
   q.add('Never starts', 'Tester');
-  q.remove(q.state().tasks[1].id);
+  q.remove(q.state().tasks[1].id, anyone);
   assert.equal(f.emptied(), 0);
 });
 

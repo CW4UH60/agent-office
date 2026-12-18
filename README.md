@@ -56,7 +56,7 @@ There's a lot more (a rooftop bar, an office dog, an arcade, supercars in the ga
 On the machine that runs the office:
 
 - **Node.js 20+**
-- At least one agent CLI, signed in as the user that runs the office: **Claude Code** (`claude`), **Codex** (`codex`), **OpenCode** (`opencode`), **Grok** (`grok`), **Muse** (`muse`), **DeepSeek Harness** (`dsh`), **Pi** (`pi`, 0.87.1+) or the **Cursor** CLI (`cursor-agent`). With [accounts](#add-users), everyone can sign in to their own Claude from the office instead.
+- At least one agent CLI, signed in as the user that runs the office: **Claude Code** (`claude`), **Codex** (`codex`), **OpenCode** (`opencode`), **Grok** (`grok`), **Muse** (`muse`), **DeepSeek Harness** (`dsh`), **Pi** (`pi`, 0.87.1+) or the **Cursor** CLI (`cursor-agent`; a Cursor worker won't start in a folder whose `.cursor/hooks.json` or `.claude/settings*.json` has the project's own hooks, which the office never runs; restart Cursor workers after updating: see [Choosing an agent](docs/agents.md)). With [accounts](#add-users), everyone can sign in to their own Claude from the office instead.
 - **git**, and the **GitHub CLI** (`gh auth login`) for cloning repos and the issue and PR boards
 
 ## Run locally
@@ -343,6 +343,10 @@ A teammate with the `agent-office` command on their computer can run `agent-offi
 
 **Everyone hires as themselves; only admins hire the office's workers.** A worker someone with an account hires runs as them, on their own sign-ins, so members hire freely: at a desk, a board agent, the 📋 queue and the meeting room. A worker with no owner runs on the office's own sign-ins, and only admins (or anyone on the shared password, who is one) hire those. So a worker that runs as the office can't hire another once the office has accounts. In an office with none, everyone is an admin and those workers hire as before. See [Who may hire](docs/how-it-works.md#who-may-hire).
 
+**A meeting is its caller's.** Only whoever called a meeting, or an admin, stops it, clears the room, or calls a new meeting while its workers are still at the table; on Operations only admins do. See [Who stops or clears a meeting](docs/agents.md#who-stops-or-clears-a-meeting).
+
+**A queued task is its owner's.** A task on the 📋 queue runs as whoever queued it, on their sign-ins and personal secrets, however it gets back on the queue. So only they or an admin retry it, move it to another floor, move it up or down, or take it off, and **Clear finished** clears only the finished tasks you may change. Handing an issue to a worker (or a worker hiring one for it) takes the issue's waiting task off the queue only when it's yours to change; somebody else's stays, and you're told. Closing the issue takes it off whoever queued it. A task the office queued for itself (no owner) is the admins'. A board agent changes only the tasks of whoever it runs as. On the Operations floor only admins change the queue or its worker limit, even for a task they queued before they stopped being an admin. See [Who changes a queued task](docs/agents.md#who-changes-a-queued-task).
+
 The same works from a terminal on the office's machine, even while it runs:
 
 ```bash
@@ -363,6 +367,10 @@ deploy/coolify.sh ssh 'node /opt/agent-office/bin/agent-office.js accounts invit
 ```
 
 **Their own Claude, ChatGPT / Codex and GitHub.** With accounts, everyone's workers run on their own Claude plan (and Codex workers on their own ChatGPT / Codex sign-in), and the office acts on GitHub as them: comments, merges, labels, pushes and pull requests show up under their name. The first time someone comes in, **🔐 Your sign-ins** opens (it's in the **☰** menu too). *Sign in with Claude* gives them Claude's sign-in page and takes back the code it shows. *Sign in with GitHub* shows a one-time code for github.com/login/device, and *Sign in with ChatGPT* a one-time code for Codex's device sign-in. They can paste a token from `claude setup-token`, a GitHub token, or an OpenAI API key, instead. A 🐚 shell they open at a desk runs as them, so `claude auth login`, `codex login` and `gh auth login` typed there work too. Admins can use the office machine's own sign-ins instead. Each account's sign-ins live in `.agent-office/homes/<account>/`, and revoking the account deletes them. The boards are read with the machine's own `gh`, so that account needs read access to the repos. Running it just for yourself, with no accounts, none of this applies.
+
+**Signing in from a script.** `POST /api/login` takes a JSON body (`curl -H 'content-type: application/json' -d '{"name":"ada","password":"…"}'`), with no `Origin` header or the office's own. Anything else, like a form post from another site, is turned away, and so is `/api/logout`. Wrong guesses are limited per address and per password; signing in as yourself doesn't reset the count for anyone else's ([security notes](docs/how-it-works.md#security-notes)).
+
+**Pictures on the walls.** The office fetches them itself, from public internet addresses only, and only for its own page, so a link on another site can't point it at your network. To hang pictures from an intranet wiki or NAS, list those addresses in `AGENT_OFFICE_IMAGE_ALLOW` ([configuration](docs/configuration.md#pictures-from-a-private-network)).
 
 **3. Turn off the shared password.** Until you do, anyone who knows the office password can get in, as an admin, and hire. Once everyone has an account, switch it off in **🔑 Accounts** (signed in with your own admin account), or `agent-office accounts password off`.
 
@@ -416,7 +424,7 @@ Every change to the app that lands on `main` is published as a GitHub release by
 - [Secrets](docs/secrets.md): tokens and keys the office keeps for its workers, who gets them, and rotating them
 - [Keys](docs/keys.md): short-lived keys the office makes for workers that ask, who may have which, and what's kept. A key is given back when the command `office-keys` runs with it ends, unless it's told to `--keep` it. When the answer to collecting it is lost or isn't a key, `office-keys` gives back only the key that very try got, never one another command has, and only on an office restarted since it was updated ([what to do](docs/keys.md#for-agents-asking-for-a-key) otherwise). After an upgrade, an admin [confirms the credentials and policies](docs/keys.md#signed-policies) in ☰ → Keys before any keys are given out
 - [GitLab projects](docs/gitlab.md): a project on your own GitLab (or gitlab.com) as a floor, with its issues and merge requests on the boards
-- [Visitors and hand-offs](docs/visitors.md): a desk for an agent working somewhere else, and what the office does when a worker opens a pull request or finishes. The skill such an agent keeps its desk with is in [`plugins/`](plugins/README.md)
+- [Visitors and hand-offs](docs/visitors.md): a desk for an agent working somewhere else, and what the office does when a worker opens a pull request or finishes. The skill such an agent keeps its desk with is in [`plugins/`](plugins/README.md). On this fork's own server the `dispatch` and `visit` pipelines get in through `deploy/purser/agent-office-dispatch`, which the runner starts as root but which becomes the office's user before it reads the office's token or hook port, and takes only a plain token of that user's own (no links): see [`deploy/purser/README.md`](deploy/purser/README.md#sending-the-office-a-task)
 - [The Operations floor](docs/operations.md): the office's own floor, who hires there, and its key manager (one hired before an upgrade may [have to be hired again](docs/operations.md#its-folder)). Its folder is under `~/.local/state/agent-office`, or wherever `--operations` says
 - [Maps](docs/maps.md): the castle, the space station, and making a map of your own
 - [Workers' servers on your own computer](docs/tunnel.md): `agent-office tunnel`, which opens every worker's web server on your computer by itself

@@ -1,8 +1,9 @@
 // Tasks handed to the office from outside it: an agent that isn't one of the office's workers (Claude
 // in a chat, Codex on another machine) puts a worker to work at a desk here, where everyone in the
 // office can watch it. On purser.cloud the way in is the GitLab runner on this machine: a `dispatch`
-// pipeline runs deploy/purser/agent-office-dispatch as root, which reads the token below and POSTs
-// the task to /office/dispatch on the loopback hook port (see .gitlab-ci.yml).
+// pipeline runs deploy/purser/agent-office-dispatch via sudo, which becomes the office's user before
+// it reads the token below and POSTs the task to /office/dispatch on the loopback hook port (see
+// .gitlab-ci.yml). Root never reads this folder: it's the office user's to change.
 //
 // The token is written fresh each time the office starts, readable by the office's own user only, so
 // nobody without root on this machine (or the office's own account) can use it.

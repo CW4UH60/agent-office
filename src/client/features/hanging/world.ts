@@ -3,6 +3,7 @@ import { FRAMES, FRAME_BORDER, WALLS, frameRect, wallPose, wallTop, type Decorat
 import { FLOOR, LOFT } from '../../../shared/layout';
 import type { Interactable } from '../../world/types';
 import { toon } from '../../world/toon';
+import { fetchImage } from './image-fetch';
 
 // ---- Pictures -------------------------------------------------------------------------------------
 
@@ -20,15 +21,10 @@ const MAX_TEXTURE = 1024;
 const pictures = new Map<string, Promise<Picture>>();
 const holds = new Map<string, number>();
 
-/** The office fetches images for us, so a picture shows up whatever its host allows. */
-export function imageUrl(url: string): string {
-  return `/api/image?url=${encodeURIComponent(url)}`;
-}
-
 async function fetchPicture(url: string): Promise<Picture> {
   let res: Response;
   try {
-    res = await fetch(imageUrl(url));
+    res = await fetchImage(url);
   } catch {
     throw new Error("Couldn't reach the office to load that image");
   }

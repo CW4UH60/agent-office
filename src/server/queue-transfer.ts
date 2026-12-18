@@ -4,6 +4,7 @@ import type { AgentProvider, QueueTask } from '../shared/protocol.js';
 import { isOperationsFloor, normalizeRepo } from '../shared/floors.js';
 import { normalizeRemote } from '../shared/remotes.js';
 import type { TaskQueue } from './queue.js';
+import type { TaskGuard } from './queue-auth.js';
 
 /** What a transfer needs of a floor (a Floor has it all). */
 export interface TransferFloor {
@@ -29,12 +30,18 @@ export function transferred(t: QueueTask, sameProject: boolean): QueueTask {
   return waiting;
 }
 
-/** Moves task `taskId` from `from`'s queue to `to`'s. Returns why it couldn't, or the task as it is now. */
-export function transferTask(from: TransferFloor, to: TransferFloor, taskId: string): QueueTask | string {
+/**
+ * Moves task `taskId` from `from`'s queue to `to`'s, if `may` (whoever asks, on `from`: see
+ * queue-auth.ts) says they can. It keeps its owner, so it still runs as whoever queued it. Returns why
+ * it couldn't, or the task as it is now.
+ */
+export function transferTask(from: TransferFloor, to: TransferFloor, taskId: string, may: TaskGuard): QueueTask | string {
   if (from === to || from.id === to.id) return 'The task is already on this floor';
   if (isOperationsFloor(to)) return "Operations is the office's own floor: a project's task can't go there";
   const t = from.queue.state().tasks.find((x) => x.id === taskId);
   if (!t) return 'No such task';
+  const no = may(t);
+  if (no) return no;
   if (t.status === 'running') return `${t.workerName ?? 'Its worker'} is on it here — stop it first, then move it`;
   if (t.provider && !to.project.agentProviders.includes(t.provider)) return `The ${to.project.name} floor doesn't run ${t.provider} workers`;
   const same = !!repoOf(from) && repoOf(from) === repoOf(to);
@@ -42,7 +49,7 @@ export function transferTask(from: TransferFloor, to: TransferFloor, taskId: str
   const err = to.queue.adopt(moved);
   if (err) return `The ${to.project.name} floor's queue won't take it: ${err}`;
   // It's checked above that it isn't running, so this takes it off.
-  from.queue.remove(t.id);
+  from.queue.remove(t.id, may);
   return moved;
 }
 
@@ -70,8 +77,8 @@ export function otherFloors(floors: Iterable<TransferFloor>, here: TransferFloor
  * Moves the task and tells both floors who moved what where: the same for someone in the queue
  * window and for the queue's board agent.
  */
-export function moveQueueTask<F extends TransferFloor>(office: { toastFloor(floor: NoInfer<F>, text: string): void }, from: F, to: F, taskId: string, who: string): QueueTask | string {
-  const r = transferTask(from, to, taskId);
+export function moveQueueTask<F extends TransferFloor>(office: { toastFloor(floor: NoInfer<F>, text: string): void }, from: F, to: F, taskId: string, who: string, may: TaskGuard): QueueTask | string {
+  const r = transferTask(from, to, taskId, may);
   if (typeof r === 'string') return r;
   console.log(`  ${who} moved queue task ${r.id} from the ${from.project.name} floor to ${to.project.name}`);
   office.toastFloor(from, `📋 ${who} moved “${r.title}” to the ${to.project.name} floor`);

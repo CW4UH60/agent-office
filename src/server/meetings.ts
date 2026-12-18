@@ -117,9 +117,10 @@ export class MeetingRoom {
     return { current: this.current && { ...this.current, seats: this.current.seats.map((s) => ({ ...s })), turns: this.current.turns.map((t) => ({ ...t })) }, past: this.past.slice() };
   }
 
-  /** Calls a meeting; why it couldn't, or undefined once everyone sits. `owner` (the caller's account) is who its workers run as and its review is posted as; `office` who answers for them without one (workers/hiring.ts). */
-  start(req: MeetingRequest, by: string, owner?: string, office?: OfficeHire): string | undefined {
-    if (this.current?.status === 'running') return `The meeting room is busy with “${this.current.title}”: stop that meeting first`;
+  /** Calls a meeting; why it couldn't, or undefined once everyone sits. `may` says whether the caller may send the last meeting's workers home (meeting-auth.ts); `owner` (the caller's account) is who its workers run as and its review is posted as; `office` who answers for them without one (workers/hiring.ts). */
+  start(req: MeetingRequest, by: string, may: (m: Meeting) => string | undefined, owner?: string, office?: OfficeHire): string | undefined {
+    const refused = this.current?.status === 'running' ? `The meeting room is busy with “${this.current.title}”: stop that meeting first` : this.current && may(this.current);
+    if (refused) return refused;
     if (!isMeetingPattern(req.pattern)) return 'Unknown meeting pattern';
     const pattern = MEETING_PATTERNS[req.pattern];
     const paused = this.events.hiringPaused();
@@ -222,19 +223,19 @@ export class MeetingRoom {
     return undefined;
   }
 
-  /** Stops the meeting that's running. Its workers stay at the table. */
-  stop(by: string): string | undefined {
+  /** Stops the meeting that's running, when `may` (meeting-auth.ts) lets the caller. Its workers stay at the table. */
+  stop(by: string, may: (m: Meeting) => string | undefined): string | undefined {
     const m = this.current;
     if (!m || m.status !== 'running') return 'No meeting is on';
-    this.halt(m, `stopped by ${by}`);
-    return undefined;
+    return may(m) ?? void this.halt(m, `stopped by ${by}`);
   }
 
-  /** Sends the last meeting's workers home and clears the table. */
-  clear(by: string): string | undefined {
+  /** Sends the last meeting's workers home and clears the table, when `may` (meeting-auth.ts) lets the caller. */
+  clear(by: string, may: (m: Meeting) => string | undefined): string | undefined {
     const m = this.current;
     if (!m) return 'Nobody is in the meeting room';
-    if (m.status === 'running') return 'The meeting is still on: stop it first';
+    const no = m.status === 'running' ? 'The meeting is still on: stop it first' : may(m);
+    if (no) return no;
     this.events.toast(`🤝 ${by} cleared the meeting room`, 'info');
     void this.dismiss(m);
     this.archive(m);
@@ -758,6 +759,4 @@ function firstLine(s: string): string {
   return s.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
 }
 
-function clamp(v: number, lo: number, hi: number) {
-  return Math.max(lo, Math.min(hi, v));
-}
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));

@@ -16,6 +16,7 @@ import { handOff } from './office-handoff.js';
 import { mrWords } from '../../shared/forge-words.js';
 import { ADMINS_RUN_OPERATIONS, cantHire } from '../workers/hiring.js';
 import { TELL_MAX, tellWorker } from '../tell.js';
+import { agentActor, stillQueued, taskGuard } from '../queue-auth.js';
 
 /**
  * Pull request `n` on a floor, for a worker to have as its own: one that's open, or merged and still
@@ -189,12 +190,15 @@ export async function officeWorkers(ctx: Ctx, req: http.IncomingMessage, res: ht
   const r = floor.workers.spawn(desk, who, ask.prompt, worktree, 'agent', provider, ask.model, ask.effort, undefined, owner, [], { chain: chainUnder(me), ...(role ? { role } : {}) });
   if (typeof r === 'string') return send(res, 400, { error: r });
   ctx.toastFloor(floor, `${who} hired ${r.name}${ask.issue ? ` for issue #${ask.issue}` : ' with a task'}`);
+  let note: string | undefined;
   if (ask.issue) {
     const n = ask.issue;
-    floor.queue.dropIssue(n);
+    // Its waiting task comes off only when it's the hiring worker's account's to change (see queue-auth.ts).
+    const kept = floor.queue.dropIssue(n, taskGuard(agentActor(owner, (a) => ctx.meOf(a).admin, !ctx.accounts.any), floor));
+    if (typeof kept === 'string') ctx.toastFloor(floor, (note = stillQueued(n, kept)), 'warn');
     const as = floor.actingAs(owner);
     if (typeof as === 'string') ctx.toastFloor(floor, `Couldn't assign issue #${n} on GitHub: ${as}`, 'warn');
     else void floor.github.claim(n, as).then((e) => e && ctx.toastFloor(floor, `Couldn't assign issue #${n} on GitHub: ${e}`, 'warn'));
   }
-  send(res, 200, { ok: true, worker: row(r.id) });
+  send(res, 200, { ok: true, worker: row(r.id), ...(note ? { note } : {}) });
 }
