@@ -25,7 +25,7 @@ test('does not duplicate the generated plugin in inline config', () => {
 
 test('an OpenCode worker is told its effort and model for a fresh session, and neither for a resumed one', () => {
   const launch = (info: { model?: string; effort?: string }, resumeSessionId?: string) => {
-    const plan = opencode.launch({ h: { info, state: opencode.createState!() } as never, args: [], setup: { plugin: '/data/agent-office-opencode.mjs' }, resumeSessionId });
+    const plan = opencode.launch({ h: { info, state: opencode.createState!() } as never, cwd: '/work', args: [], setup: { plugin: '/data/agent-office-opencode.mjs' }, resumeSessionId });
     // What it would have inherited from an office it runs inside is never passed on.
     const env: Record<string, string> = { AGENT_OFFICE_EFFORT: 'max', AGENT_OFFICE_MODEL: 'someone/elses' };
     plan.finishEnv!(env);

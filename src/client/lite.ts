@@ -5,15 +5,19 @@
 // anywhere in it.
 
 import { Net } from './net';
+import { watchAccessSession } from './shared/access-session';
 import { AVATAR_COLORS, loadProfile, loadSettings, saveProfile, store } from './state';
 import { randomLook } from '../shared/avatar';
-import { cloneLabel } from '../shared/floors';
+import { OPERATIONS_ICON, cloneLabel } from '../shared/floors';
 import { ROOF } from '../shared/rooftop';
 import { DESK_BY_ID, nextFreeSeat } from '../shared/layout';
 import { isAsleep } from '../shared/status';
+import { awayOf } from './shared/away';
+import { pausedOf } from './shared/paused';
 import type { AgentEffort, AgentProvider, FloorInfo, WorkerInfo } from '../shared/protocol';
 import { $, clip, closeAllModals, doingNow, h, onDoingChange, onModalChange, openModal, readingNow, STATUS_LABEL, timeAgo, toast } from './ui/dom';
 import { openTerminal, openTerminalFor, routeTerminalMessage } from './ui/terminal';
+import { forgeText } from './ui/forge';
 import { openChanges, openChangesFor, routeChangesMessage } from './ui/changes';
 import { lostWorktreeDialog, openPrompt, routeWorktreeMessage, sendHomeDialog } from './ui/prompt';
 import { openBoard } from './ui/boards';
@@ -24,6 +28,11 @@ import { openAsk } from './ui/ask';
 import { openMeeting, type MeetingPreset } from './ui/meeting';
 import { openSignIns } from './ui/signins';
 import { modelBadge, providerLabel } from './ui/provider';
+import { roleBadge } from './ui/role';
+import type { RoleChoice } from '../shared/roles';
+import { pausedPill } from './ui/paused';
+import { spotsNow, supervisingPill, teamLine, teamSwatch } from './ui/ranks';
+import { byTeam, rankedName, type Spot } from '../shared/ranks';
 import { byUrgency, waitingInOrder, waitingLabel } from './nextup';
 import { askNotifyPermission, DesktopNotifier, notifyPermission, waitingOnSomeone } from './notify';
 import { repoChoices } from './shared/hiring';
@@ -41,6 +50,7 @@ if (new URLSearchParams(location.search).get('why') === 'webgl') {
 const saved = loadProfile();
 store.profile = { name: saved?.name ?? 'Guest', color: saved?.color ?? AVATAR_COLORS[1], look: saved?.look ?? randomLook() };
 const net = new Net(() => store.profile, () => null, true);
+watchAccessSession(net);
 const settings = loadSettings();
 const notifier = new DesktopNotifier(() => settings.notify, (id) => openWorker(id));
 
@@ -95,17 +105,19 @@ function offTheRoof() {
 
 // ---- The floor you're on ------------------------------------------------------------------------
 const floorSelect = $('floor') as HTMLSelectElement;
-const floorLabel = (f: FloorInfo) => `${f.name}${f.cloning ? ` (${cloneLabel(f.clone)})` : f.waiting ? ` · 🙋 ${f.waiting}` : ''}`;
+const floorLabel = (f: FloorInfo) => `${f.operations ? `${OPERATIONS_ICON} ` : ''}${f.name}${f.cloning ? ` (${cloneLabel(f.clone)})` : f.waiting ? ` · 🙋 ${f.waiting}` : ''}`;
 
 function renderFloors() {
   const options = store.floors.map((f) => h('option', { value: f.id, disabled: !!f.cloning }, floorLabel(f)));
-  if (!store.floors.length) options.push(h('option', { value: '' }, 'No floors yet'));
+  // Nobody's on Operations without picking it, so with no project to be on, that's what it says first.
+  const projects = store.floors.some((f) => !f.operations);
+  if (!projects && !store.floor) options.unshift(h('option', { value: '' }, 'No projects yet'));
   floorSelect.replaceChildren(...options);
   floorSelect.value = store.floor ?? '';
-  floorSelect.disabled = store.floors.length < 2;
+  floorSelect.disabled = options.length < 2;
   const p = store.project;
   const f = store.currentFloor();
-  $('floor-meta').textContent = p ? [p.branch && `⎇ ${p.branch}`, f?.repo ?? p.dir, f && `👥 ${f.people} here`].filter(Boolean).join(' · ') : store.floors.length ? '' : 'Add a project from the elevator in the 3D office.';
+  $('floor-meta').textContent = p ? [p.branch && `⎇ ${p.branch}`, f?.repo ?? p.dir, f && `👥 ${f.people} here`].filter(Boolean).join(' · ') : projects ? '' : 'Add a project from the elevator in the 3D office.';
   // Someone waiting on another floor: a way straight there.
   const elsewhere = store.floors.filter((o) => o.id !== store.floor && o.waiting > 0 && !o.cloning);
   const box = $('elsewhere');
@@ -129,18 +141,22 @@ store.on('project', renderFloors);
 const lastStatus = new Map<string, string>();
 
 function renderWorkers() {
-  const list = byUrgency(store.workers.values());
+  const spots = spotsNow();
+  // A team stays together, under its lead, where its most pressing member would be.
+  const list = byTeam(byUrgency(store.workers.values()), spots);
   const ul = $('workers');
-  ul.replaceChildren(...list.map(workerCard));
+  ul.replaceChildren(...list.map((w) => workerCard(w, spots.get(w.id))));
   if (!list.length) ul.append(h('li.lite-empty', {}, store.project ? 'Nobody is working on this floor. ✨ New task hires someone.' : 'No workers here.'));
   $('waiting-now').textContent = waitingLabel(waitingInOrder(list));
   renderTitle();
 }
 
-function workerCard(w: WorkerInfo): HTMLElement {
+function workerCard(w: WorkerInfo, spot?: Spot): HTMLElement {
   const desk = DESK_BY_ID.get(w.deskId);
   const waiting = waitingOnSomeone(w);
   const asleep = isAsleep(w.status);
+  const away = awayOf(w, store.outOfTokens);
+  const paused = pausedOf(w);
   const badge = w.kind === 'agent' ? modelBadge(w.provider, w.model, w.effort, w.usage?.model) : undefined;
   const task = w.task?.name ?? w.title ?? (w.prompt ? clip(w.prompt, 90) : undefined);
   // What it's asking, doing or did, in a line.
@@ -150,32 +166,39 @@ function workerCard(w: WorkerInfo): HTMLElement {
       ? `🙋 ${w.activity ?? 'Waiting on an answer'}`
       : asleep
         ? '💤 Asleep: open it to wake it up'
+        : away
+          ? `${away.icon} ${away.line}`
+        : paused
+          ? `${paused.icon} ${paused.line}`
         : w.status === 'done'
           ? w.task?.summary && `✅ ${w.task.summary}`
           : (w.task?.summary ?? w.activity);
   const sub = [
+    spot && teamLine(w, spot),
+    roleBadge(w.role),
     w.kind === 'agent' ? `⚙️ ${providerLabel(w.provider, store.project)}${badge ? ` · ${badge}` : ''}` : '🐚 shell',
-    desk && (desk.station ? `📌 ${desk.label}` : desk.label),
+    desk && (desk.station ? `📌 ${forgeText(desk.label)}` : desk.label),
     w.worktree && `🌿 ${w.worktree.branch}`,
-    w.pr && `🔀 PR #${w.pr.number}`,
+    w.pr && forgeText(`🔀 PR #${w.pr.number}`),
     w.lastInput && `⌨️ ${w.lastInput.by} ${timeAgo(w.lastInput.at)}`,
   ].filter(Boolean);
   return h(
     'li.lite-worker',
-    { class: `${w.status}${waiting ? ' waiting' : ''}` },
+    { class: `${w.status}${waiting ? ' waiting' : ''}${spot ? ' in-team' : ''}`, style: spot ? `--team-color:${spot.color};--team-depth:${spot.depth}` : undefined },
     h(
       'button.lite-card',
-      { type: 'button', onclick: () => openWorker(w.id), 'aria-label': `${w.name}, ${STATUS_LABEL[w.status] ?? w.status}: open its terminal` },
+      { type: 'button', onclick: () => openWorker(w.id), 'aria-label': `${w.name}, ${away ? `${away.words}, ${away.short}` : (paused?.line ?? STATUS_LABEL[w.status] ?? w.status)}: open its terminal` },
       h('span.dot', { style: `background:${w.color}` }),
+      spot ? teamSwatch(spot) : null,
       h(
         'span.lite-info',
         {},
-        h('span.lite-name', {}, w.name),
+        h('span.lite-name', {}, rankedName(w.name, spot)),
         task ? h('span.lite-task', {}, task) : null,
         now ? h('span.lite-now', {}, now) : null,
         h('span.lite-sub', {}, sub.join(' · ')),
       ),
-      h('span.lite-state', {}, h('span.pill', { class: w.status }, STATUS_LABEL[w.status] ?? w.status), waiting && w.waitingSince ? h('small', {}, timeAgo(w.waitingSince)) : null),
+      h('span.lite-state', {}, (away ? null : (supervisingPill(w, spot) ?? pausedPill(w))) ?? h('span.pill', { class: away ? 'away' : w.status }, away ? away.words : (STATUS_LABEL[w.status] ?? w.status)), waiting && w.waitingSince ? h('small', {}, timeAgo(w.waitingSince)) : null),
     ),
     // One that's asking something is answered in its terminal, where the question is.
     asleep || w.lost || w.status === 'needs_input' ? null : h('button.btn.lite-say', { type: 'button', title: `Send ${w.name} a prompt`, 'aria-label': `Send ${w.name} a prompt`, onclick: () => promptWorker(w.id) }, '✍️'),
@@ -256,8 +279,8 @@ function promptWorker(id: string) {
 }
 
 // ---- New work: a prompt for a worker who's here, or a new one at a free desk -------------------
-function hire(deskId: string, prompt: string, worktree: boolean, provider?: AgentProvider, model?: string, effort?: AgentEffort, repos?: string[], issue?: number) {
-  net.send({ t: 'worker.spawn', deskId, prompt, worktree, provider, model, effort, issue, repos: repos?.length ? repos : undefined });
+function hire(deskId: string, prompt: string, worktree: boolean, provider?: AgentProvider, model?: string, effort?: AgentEffort, repos?: string[], issue?: number, role?: RoleChoice) {
+  net.send({ t: 'worker.spawn', deskId, prompt, worktree, provider, model, effort, role, issue, repos: repos?.length ? repos : undefined });
 }
 
 /** With `issue`, the worker the prompt goes to takes that GitHub issue. */
@@ -271,13 +294,13 @@ function sendToWorker(title: string, text: { context?: string; initial?: string 
     title,
     ...text,
     newDesk: desk ? DESK_BY_ID.get(desk)!.label : undefined,
-    workers: awake.map((w) => ({ id: w.id, name: w.name, color: w.color, status: w.status })),
+    workers: awake.map((w) => ({ id: w.id, name: w.name, color: w.color, status: w.status, role: w.role })),
     worktreeOption: !!store.project.branch,
     providerOption: true,
     repoOptions: repoChoices(),
-    onSubmit: (prompt, to, worktree, provider, model, effort, repos) => {
+    onSubmit: (prompt, to, worktree, provider, model, effort, repos, role) => {
       if (to) net.send({ t: 'worker.prompt', workerId: to, prompt, issue });
-      else if (desk) hire(desk, prompt, worktree, provider, model, effort, repos, issue);
+      else if (desk) hire(desk, prompt, worktree, provider, model, effort, repos, issue, role);
     },
   });
 }
@@ -325,11 +348,13 @@ $('btn-new').addEventListener('click', () => sendToWorker('✨ New task'));
 function renderNav() {
   const count = (id: string, n: number) => ($(id).querySelector('.n')!.textContent = n ? String(n) : '');
   count('btn-issues', store.issues.items.filter((i) => i.state === 'OPEN').length);
+  $('btn-pulls').firstChild!.textContent = forgeText('🔀 PRs ');
   count('btn-pulls', store.pulls.items.filter((p) => p.state === 'OPEN').length);
   count('btn-queue', store.queue.tasks.filter((t) => t.status !== 'done').length);
 }
 store.on('issues', renderNav);
 store.on('pulls', renderNav);
+store.on('project', renderNav);
 store.on('queue', renderNav);
 
 // ---- What you have open, for the others (see PeerInfo.doing) -----------------------------------

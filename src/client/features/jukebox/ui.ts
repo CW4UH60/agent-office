@@ -80,7 +80,7 @@ export function openJukebox(net: Net, openVolume: () => void) {
   };
   playUrl.addEventListener('click', play);
   url.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') play();
+    if (e.key === 'Enter' && !e.isComposing) play();
   });
 
   const modal = openModal(el, { doing: '🎵 at the jukebox', onClose: store.on('jukebox', render) });

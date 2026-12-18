@@ -1,6 +1,7 @@
 import type { GhCloseReason, GhIssue, GhPull } from '../../../shared/protocol';
 import type { Net } from '../../net';
 import { store, workerForPull } from '../../state';
+import { forgeText } from '../forge';
 import { h, openModal } from '../dom';
 import { closeWaiters } from './api';
 
@@ -30,14 +31,14 @@ export function openClose(kind: 'issue' | 'pull', it: GhIssue | GhPull, net: Net
 
   const el = h(
     'div.modal.gh-merge',
-    { role: 'dialog', 'aria-label': `Close ${noun} #${it.number}` },
-    h('header', {}, h('h2', {}, `${pull ? '🚫' : '✔️'} Close ${pull ? 'PR' : 'issue'} #${it.number}`)),
+    { role: 'dialog', 'aria-label': forgeText(`Close ${noun} #${it.number}`) },
+    h('header', {}, h('h2', {}, forgeText(`${pull ? '🚫' : '✔️'} Close ${pull ? 'PR' : 'issue'} #${it.number}`))),
     h(
       'div.body',
       {},
       h('p.gh-merge-title', {}, it.title, pull ? h('small', {}, `${pull.headRefName} → ${pull.baseRefName}`) : null),
       pull
-        ? h('div.gh-status.muted', {}, h('span', {}, 'ℹ️'), `It won't be merged, and can be reopened on GitHub later.${w ? ` ${w.name} is still at a desk working on its branch.` : ''}`)
+        ? h('div.gh-status.muted', {}, h('span', {}, 'ℹ️'), `${forgeText("It won't be merged, and can be reopened on GitHub later.")}${w ? ` ${w.name} is still at a desk working on its branch.` : ''}`)
         : h('label', {}, 'Why'),
       pull ? h('label.gh-check', { for: 'close-del' }, del, `Delete ${pull.headRefName} too`) : reasons,
       comment,
@@ -47,7 +48,12 @@ export function openClose(kind: 'issue' | 'pull', it: GhIssue | GhPull, net: Net
   );
   renderReasons();
 
-  const modal = openModal(el, { onClose: () => closeWaiters.delete(key) });
+  const modal = openModal(el, { onClose: () => {
+      clearTimeout(timer);
+      closeWaiters.delete(key);
+    },
+  });
+  let timer: number | undefined;
   cancel.addEventListener('click', () => modal.close());
   go.addEventListener('click', () => {
     if (busy) return;
@@ -57,6 +63,7 @@ export function openClose(kind: 'issue' | 'pull', it: GhIssue | GhPull, net: Net
     result.replaceChildren(h('span.spinner'), `Closing the ${noun}…`);
     closeWaiters.set(key, (msg) => {
       closeWaiters.delete(key);
+      clearTimeout(timer);
       busy = false;
       if (msg.error) {
         go.disabled = false;
@@ -67,6 +74,14 @@ export function openClose(kind: 'issue' | 'pull', it: GhIssue | GhPull, net: Net
       modal.close();
       onClosed();
     });
+    // The office drops messages while it's disconnected, and then no answer comes.
+    timer = window.setTimeout(() => {
+      closeWaiters.delete(key);
+      busy = false;
+      go.disabled = false;
+      result.className = 'gh-merge-result error';
+      result.replaceChildren('No answer from the office. Reload the conversation to see whether it went through before trying again.');
+    }, 45_000);
     net.send({ t: 'gh.close', kind, number: it.number, comment: comment.value.trim() || undefined, reason: pull ? undefined : reason, deleteBranch: !!pull && del.checked });
   });
   setTimeout(() => comment.focus(), 30);

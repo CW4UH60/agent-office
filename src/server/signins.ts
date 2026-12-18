@@ -1,13 +1,16 @@
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as pty from '@lydell/node-pty';
+import { saveJson } from './atomic.js';
 import type { SignInKind, SignInState, SignInsState } from '../shared/protocol.js';
+import { CodexSignIns } from './signins-codex.js';
+import { lastWords, plain, quote, run } from './signins-util.js';
 
 /*
- * Everyone's own Claude and GitHub
- * --------------------------------
+ * Everyone's own Claude and GitHub (and ChatGPT / Codex: signins-codex.ts)
+ * ------------------------------------------------------------------------
  * In an office with accounts, each person's workers run on that person's own Claude plan and
  * GitHub account. Every account gets a folder, .agent-office/homes/<id>/, holding its own Claude
  * config (CLAUDE_CONFIG_DIR), gh config (GH_CONFIG_DIR) and git config (GIT_CONFIG_GLOBAL), and
@@ -32,7 +35,6 @@ const GITHUB_VARS = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_
 const FLOW_MS = 15 * 60_000;
 /** Someone's sign-ins are looked at again at most this often, unless they ask. */
 const LOOK_GAP_MS = 20_000;
-const LOOK_TIMEOUT_MS = 30_000;
 /** From `claude setup-token` (sk-ant-oat01-…), or an Anthropic API key (sk-ant-api03-…). */
 const CLAUDE_TOKEN = /^sk-ant-[a-z]+\d*-[A-Za-z0-9_-]{20,}$/;
 const API_KEY = /^sk-ant-api/;
@@ -59,7 +61,7 @@ interface Flow {
 interface Live {
   claude: Omit<SignInState, 'how'>;
   github: Omit<SignInState, 'how'>;
-  flows: Partial<Record<SignInKind, Flow>>;
+  flows: Partial<Record<'claude' | 'github', Flow>>;
   looking?: Promise<void>;
   lookedAt: number;
 }
@@ -73,6 +75,7 @@ export interface GhAs {
 export class SignIns {
   private homes: string;
   private live = new Map<string, Live>();
+  readonly codex: CodexSignIns;
 
   constructor(
     dataDir: string,
@@ -84,8 +87,11 @@ export class SignIns {
     /** Whether the account may use the office's own sign-ins (admins). */
     private mayUseOffice: (accountId: string) => boolean,
     private onChange: (accountId: string) => void,
+    /** The `codex` binary, or null when it isn't installed. */
+    codex: string | null = null,
   ) {
     this.homes = path.join(dataDir, 'homes');
+    this.codex = new CodexSignIns(codex, (id) => this.prepare(id), base, mayUseOffice, onChange);
   }
 
   state(id: string): SignInsState {
@@ -94,6 +100,7 @@ export class SignIns {
     return {
       claude: { ...l.claude, how: this.how(id, s, 'claude') },
       github: { ...l.github, how: this.how(id, s, 'github') },
+      codex: this.codex.state(id),
       office: this.mayUseOffice(id),
     };
   }
@@ -109,8 +116,14 @@ export class SignIns {
     return this.how(id, s, 'github') === 'office' || !!s.seen?.github;
   }
 
+  /** Whether `id` has a sign-in to `which` that workers can start on (see RunAs). */
+  ready(id: string, which: SignInKind): boolean {
+    return which === 'codex' ? this.codex.ready(id) : which === 'claude' ? this.claudeReady(id) : this.githubReady(id);
+  }
+
   /** What to tell someone who needs `which` signed in first. */
   why(which: SignInKind): string {
+    if (which === 'codex') return `Sign in to ChatGPT / Codex first (${HELP_WHERE}): your Codex workers run on your own ChatGPT plan or OpenAI API key`;
     return which === 'claude'
       ? `Sign in to Claude first (${HELP_WHERE}): your workers run on your own Claude plan`
       : `Sign in to GitHub first (${HELP_WHERE}): the office acts on GitHub as you`;
@@ -140,13 +153,14 @@ export class SignIns {
   apply(id: string, env: Record<string, string>, dirs: string[] = [], only?: SignInKind): Record<string, string> {
     const s = this.load(id);
     const home = this.prepare(id);
-    if (only !== 'github' && this.how(id, s, 'claude') !== 'office') {
+    if ((!only || only === 'claude') && this.how(id, s, 'claude') !== 'office') {
       for (const k of CLAUDE_VARS) delete env[k];
       env.CLAUDE_CONFIG_DIR = path.join(home, 'claude');
       if (s.claude?.use === 'token') env[API_KEY.test(s.claude.token) ? 'ANTHROPIC_API_KEY' : 'CLAUDE_CODE_OAUTH_TOKEN'] = s.claude.token;
       if (dirs.length) this.trust(env.CLAUDE_CONFIG_DIR, dirs);
     }
-    if (only !== 'claude' && this.how(id, s, 'github') !== 'office') {
+    if (!only || only === 'codex') this.codex.apply(id, env, dirs);
+    if ((!only || only === 'github') && this.how(id, s, 'github') !== 'office') {
       for (const k of GITHUB_VARS) delete env[k];
       env.GH_CONFIG_DIR = path.join(home, 'gh');
       env.GIT_CONFIG_GLOBAL = path.join(home, 'gitconfig');
@@ -167,7 +181,8 @@ export class SignIns {
     const l = this.get(id);
     if (l.looking) return l.looking;
     if (!force && Date.now() - l.lookedAt < LOOK_GAP_MS) return Promise.resolve();
-    l.looking = Promise.all([this.lookClaude(id), this.lookGithub(id)]).then(() => {
+    // Settled, not all: a look that fails is over too, and isn't handed to every look after it.
+    l.looking = Promise.allSettled([this.lookClaude(id), this.lookGithub(id), this.codex.look(id)]).then(() => {
       l.lookedAt = Date.now();
       l.looking = undefined;
       this.onChange(id);
@@ -177,7 +192,7 @@ export class SignIns {
 
   /** Starts signing `id` in from the office. The page to open comes through state(). Returns why it can't. */
   start(id: string, which: SignInKind): string | undefined {
-    return which === 'claude' ? this.startClaude(id) : this.startGithub(id);
+    return which === 'codex' ? this.codex.start(id) : which === 'claude' ? this.startClaude(id) : this.startGithub(id);
   }
 
   /** The code Claude's sign-in page showed, typed in where `claude auth login` waits for it. */
@@ -194,13 +209,15 @@ export class SignIns {
   }
 
   cancel(id: string, which: SignInKind) {
-    this.stop(id, which);
+    if (which === 'codex') this.codex.cancel(id);
+    else this.stop(id, which);
     void this.look(id, true);
   }
 
   /** A pasted token: from `claude setup-token` (or an API key), or a GitHub token. Resolves to why it didn't take. */
   async token(id: string, which: SignInKind, raw: string): Promise<string | undefined> {
     const token = raw.trim();
+    if (which === 'codex') return this.codex.key(id, token).finally(() => this.look(id, true));
     this.stop(id, which);
     if (which === 'claude') {
       if (!CLAUDE_TOKEN.test(token)) return "That isn't a token from `claude setup-token` (sk-ant-oat01-…) or an Anthropic API key (sk-ant-api03-…)";
@@ -231,6 +248,11 @@ export class SignIns {
   /** Uses the office machine's own sign-in (admins only). */
   useOffice(id: string, which: SignInKind): string | undefined {
     if (!this.mayUseOffice(id)) return "Only admins can use the office's own sign-ins";
+    if (which === 'codex') {
+      this.codex.useOffice(id);
+      void this.look(id, true);
+      return undefined;
+    }
     this.stop(id, which);
     const s = this.load(id);
     s[which] = { use: 'office' };
@@ -240,6 +262,7 @@ export class SignIns {
   }
 
   async signOut(id: string, which: SignInKind) {
+    if (which === 'codex') return this.codex.signOut(id).then(() => this.look(id, true));
     this.stop(id, which);
     const s = this.load(id);
     const how = this.how(id, s, which);
@@ -256,6 +279,7 @@ export class SignIns {
     if (!ACCOUNT_ID.test(id)) return;
     this.stop(id, 'claude');
     this.stop(id, 'github');
+    this.codex.forget(id);
     this.live.delete(id);
     const home = path.join(this.homes, id);
     if (!existsSync(home)) return;
@@ -285,12 +309,13 @@ export class SignIns {
       this.stop(id, 'claude');
       this.stop(id, 'github');
     }
+    this.codex.shutdown();
   }
 
   // ---------------------------------------------------------------------------
 
   /** How `which` signs `id` in. A demoted admin's 'office' no longer counts: back to their own. */
-  private how(id: string, s: Saved, which: SignInKind): SignInState['how'] {
+  private how(id: string, s: Saved, which: 'claude' | 'github'): SignInState['how'] {
     const use = s[which]?.use;
     if (use === 'office') return this.mayUseOffice(id) ? 'office' : 'login';
     return use === 'token' ? 'token' : 'login';
@@ -338,14 +363,11 @@ export class SignIns {
 
   private save(id: string, s: Saved) {
     this.prepare(id);
-    try {
-      writeFileSync(path.join(this.home(id), 'signins.json'), JSON.stringify(s, null, 2), { mode: 0o600 });
-    } catch (err) {
-      console.error(`agent-office: couldn't save ${id}'s sign-ins: ${(err as Error).message}`);
-    }
+    const err = saveJson(path.join(this.home(id), 'signins.json'), s);
+    if (err) console.error(`agent-office: couldn't save ${id}'s sign-ins: ${err.message}`);
   }
 
-  private stop(id: string, which: SignInKind) {
+  private stop(id: string, which: 'claude' | 'github') {
     const l = this.live.get(id);
     const flow = l?.flows[which];
     if (!l || !flow) return;
@@ -541,7 +563,7 @@ export class SignIns {
   }
 
   /** Keeps who the last look found, for the next start of the office. */
-  private remember(id: string, which: SignInKind, who: string | undefined) {
+  private remember(id: string, which: 'claude' | 'github', who: string | undefined) {
     const s = this.load(id);
     if ((s.seen?.[which] ?? undefined) === who) return;
     s.seen = { ...s.seen, [which]: who };
@@ -549,7 +571,7 @@ export class SignIns {
     this.save(id, s);
   }
 
-  private async logout(id: string, which: SignInKind) {
+  private async logout(id: string, which: 'claude' | 'github') {
     if (which === 'claude') {
       if (this.claude) await run(this.claude, ['auth', 'logout'], this.claudeEnv(id));
     } else {
@@ -571,11 +593,8 @@ export class SignIns {
     c.hasCompletedOnboarding = true;
     change?.(c);
     if (JSON.stringify(c) === before) return;
-    try {
-      writeFileSync(file, JSON.stringify(c, null, 2), { mode: 0o600 });
-    } catch (err) {
-      console.error(`agent-office: couldn't write ${file}: ${(err as Error).message}`);
-    }
+    const err = saveJson(file, c);
+    if (err) console.error(`agent-office: couldn't write ${file}: ${err.message}`);
   }
 
   /** Folders the office's own Claude trusts, the account's Claude trusts too: they're the same projects. */
@@ -620,41 +639,4 @@ export class SignIns {
       console.error(`agent-office: couldn't write ${file}: ${(err as Error).message}`);
     }
   }
-}
-
-/** A value for a git config file, quoted. */
-function quote(v: string): string {
-  return `"${v.replace(/[\p{C}]/gu, '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-}
-
-/** Terminal output as plain text: no colors, links or cursor moves. */
-function plain(s: string): string {
-  return s
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
-    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
-    .replace(/\x1b[@-_]/g, '')
-    .replace(/\r\n?/g, '\n');
-}
-
-/** The last thing a command said, minus the link and the prompt, for an error line. */
-function lastWords(s: string): string {
-  const lines = plain(s)
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l && !/https?:\/\/|paste code|opening browser|press enter/i.test(l));
-  return (lines.at(-1) ?? '').slice(0, 300);
-}
-
-/** Runs a command to the end; never rejects. `last` is the last line it said on stderr (or stdout). */
-function run(cmd: string, args: string[], env: Record<string, string>, input?: string): Promise<{ code: number; out: string; last: string }> {
-  return new Promise((resolve) => {
-    const p = execFile(cmd, args, { env, timeout: LOOK_TIMEOUT_MS, maxBuffer: 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
-      const e = err as { code?: number | string } | null;
-      const code = !e ? 0 : typeof e.code === 'number' ? e.code : -1;
-      const last = lastWords(stderr || (err && !stdout ? err.message : ''));
-      resolve({ code, out: stdout.trim(), last });
-    });
-    if (input !== undefined) p.stdin?.end(input);
-    else p.stdin?.end();
-  });
 }

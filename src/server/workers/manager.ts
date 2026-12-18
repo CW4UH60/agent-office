@@ -4,7 +4,8 @@ import type { AgentChoice, AgentEffort, AgentProvider, TerminalHit, WorkerInfo, 
 import { AGENT_PROVIDERS, takesEffort, takesModel } from '../../shared/providers.js';
 import { Worktrees, workspaceOf, type WorktreeCleanup, type WorktreeState } from '../worktrees.js';
 import { DESK_BY_ID, STATION_AGENT, deskBuilt } from '../../shared/layout.js';
-import { stationBrief } from '../stations.js';
+import { stationBrief, stationName } from '../stations.js';
+import { briefed } from '../roles.js';
 import type { PromptSource } from '../prompts.js';
 import type { GhAs } from '../signins.js';
 import type { ServiceOwner } from '../services.js';
@@ -17,15 +18,19 @@ import { DropStore } from '../drops.js';
 import type { Capacity } from '../machine.js';
 import { PROVIDERS, providerAdapter, titleNoise, type LaunchPlan, type ProviderFloor } from '../providers/index.js';
 import { launchAcp } from './acp.js';
+import { startsWithAdvisor } from './advisor.js';
 import { clockWork } from './clock.js';
 import { childEnv } from './env.js';
-import { midTurn } from './lifecycle.js';
+import { midTurn, waitsOnNobody } from './lifecycle.js';
+import { restartWorker, screenWriter } from './secrets.js';
+import { SIGN_IN_NAMES, type WorkerSecrets } from './types.js';
 import { restoreWorkers, saveWorkers } from './persist.js';
 import { WorkerPrs } from './pr.js';
 import { WIN, binScript, defaultShell, resolveCommand, shellRun, shq, writeOfficeCommands } from './process.js';
 import { CARRY_ON_PROMPT, WorkerTasks } from './tasks.js';
-import { flushScreens, fullScreens, newTerm, offlineBanner, screenText, type HeadlessTerminal } from './terminal.js';
+import { RESTORED_NOTE, approvalOf, checkScreen, flushScreens, fullScreens, newTerm, offlineBanner, resumeApproval, writeBefore, type HeadlessTerminal } from './terminal.js';
 import type { HookEnv, OpenedPr, RepoSource, RunAs, Worker, WorkerContext, WorkerEvents, WorkerHandle } from './types.js';
+import { cantHire, type HireRule, type OfficeHire } from './hiring.js';
 import { clamp, safeEq, truncate } from './util.js';
 import { COLORS, NAMES, newWorker } from './worker.js';
 import { WorkerTrees, lostMessage } from './worktree.js';
@@ -39,8 +44,6 @@ export const MAX_REPOS = 8;
 const USAGE_SCAN_MS = 10_000;
 /** How often a terminal with new output is saved to disk, so even a crash loses at most this much. */
 const SAVE_SCROLLBACK_MS = 15_000;
-/** Between a worker's saved scrollback and what it prints after the office restarted. */
-const RESTORED_NOTE = '\x1b[2m──── the office restarted · earlier output above ────\x1b[0m\r\n';
 
 export class WorkerManager {
   private workers = new Map<string, Worker>();
@@ -71,6 +74,8 @@ export class WorkerManager {
   private saveTimer: NodeJS.Timeout;
   /** How many rows the floor's back office is built out: its desks past that aren't there to hire at (see WING). */
   wing: () => number = () => 0;
+  /** Who may hire (see hiring.ts): every floor sets it, and spawn asks it first, however the hire came in. */
+  hiring?: HireRule;
 
   constructor(
     private dir: string,
@@ -88,6 +93,7 @@ export class WorkerManager {
     private runAs?: RunAs,
     /** The DSH profile a DeepSeek Harness worker boots (default "acp"). */
     dshProfile: string = DSH_PROFILE_DEFAULT,
+    private secrets?: WorkerSecrets, // what an admin granted workers in ☰ → Secrets
   ) {
     this.defaultProvider = configuredProvider(agentCmd);
     this.trees = new Worktrees(dir);
@@ -129,7 +135,7 @@ export class WorkerManager {
     this.drops.prune(new Set(this.workers.keys()));
     // A session may have ended (and written its final tally) while the office was down.
     for (const w of this.workers.values()) this.scanUsage(w);
-    this.screenTimer = setInterval(() => flushScreens(this.workers.values(), this.events, (w) => this.checkBlocked(w)), SCREEN_INTERVAL_MS);
+    this.screenTimer = setInterval(() => flushScreens(this.workers.values(), this.events, (w) => checkScreen(w, (status) => this.setStatus(w, status))), SCREEN_INTERVAL_MS);
     this.usageTimer = setInterval(() => {
       for (const w of this.workers.values()) {
         this.scanUsage(w);
@@ -166,9 +172,7 @@ export class WorkerManager {
     void this.syncBranches();
   }
 
-  get resolvedAgent(): string | null {
-    return this.agentPath;
-  }
+  get resolvedAgent(): string | null { return this.agentPath; }
 
   /** What an agent starts on when whoever starts it doesn't pick: the one set in ⚙️ Settings, or the office's --agent. */
   get officeDefault(): AgentChoice {
@@ -181,14 +185,14 @@ export class WorkerManager {
     return [...this.workers.values()].map((w) => w.info);
   }
 
-  get(id: string): WorkerInfo | undefined {
-    return this.workers.get(id)?.info;
-  }
+  get(id: string): WorkerInfo | undefined { return this.workers.get(id)?.info; }
 
   /** The account a worker runs as (see RunAs), if not the office. */
-  ownerOf(id: string): string | undefined {
-    return this.workers.get(id)?.owner;
-  }
+  ownerOf(id: string): string | undefined { return this.workers.get(id)?.owner; }
+  /** The job a task calls for, as the office's model reads it (role-match.ts). */
+  matchRole = (task: string) => this.tasks.matcher.match(task);
+  /** Makes a visitor that's nobody's an account's, as though it had checked in with their code (hooks/office-visitors.ts). */
+  claimVisitor(id: string, owner: string): boolean { const w = this.workers.get(id); if (!w || w.owner || w.info.provider !== 'visitor') return false; w.owner = owner; this.persist(); return true; }
 
   /** Each worker's terminal process and directory, to tell whose servers are whose. */
   owners(): ServiceOwner[] {
@@ -219,7 +223,9 @@ export class WorkerManager {
    * (see meetings.ts), in the meeting's own worktree, which everyone at the table shares. `repos` are
    * other floors' repositories a worker in its own worktree works in too (see makeWorkspace).
    */
-  spawn(deskId: string, by: string, prompt?: string, worktree = false, kind: WorkerKind = 'agent', provider?: AgentProvider, model?: string, effort?: AgentEffort, meeting?: { id: string; worktree?: WorkerInfo['worktree'] }, owner?: string, repos: RepoSource[] = [], via?: 'herald'): WorkerInfo | string {
+  spawn(deskId: string, by: string, prompt?: string, worktree = false, kind: WorkerKind = 'agent', provider?: AgentProvider, model?: string, effort?: AgentEffort, meeting?: { id: string; worktree?: WorkerInfo['worktree'] }, owner?: string, repos: RepoSource[] = [], { office, person, ...more }: Pick<WorkerInfo, 'via' | 'chain' | 'role'> & { office?: OfficeHire; person?: boolean } = {}): WorkerInfo | string {
+    const cant = cantHire(this.hiring, kind === 'agent' ? provider : undefined, owner, office, more.role, person);
+    if (cant) return cant;
     // Nobody picked (a board agent, say): the office's default worker, model and effort included.
     if (kind === 'agent' && provider === undefined) ({ provider, model, effort } = this.officeDefault);
     const selectedProvider = kind === 'agent' ? provider : undefined;
@@ -230,7 +236,7 @@ export class WorkerManager {
     const seat = DESK_BY_ID.get(deskId);
     if (!seat) return 'Unknown desk';
     if (!deskBuilt(seat, this.wing())) return `${seat.label} isn't built yet: expand the back office first`;
-    if (this.deskOccupied(deskId)) return seat.station ? `The ${STATION_AGENT[seat.station].name} is already there` : `That ${seat.beanbag ? 'bean bag' : 'desk'} is taken`;
+    if (this.deskOccupied(deskId)) return seat.station ? `The ${stationName(seat.station, this.prompts)} is already there` : `That ${seat.beanbag ? 'bean bag' : 'desk'} is taken`;
     if (kind === 'shell' && seat.station) return 'A board agent is always an agent, not a shell';
     if (seat.station && !prompt?.trim()) return 'Tell the board agent what to do';
     if (!seat.room !== !meeting) return seat.room ? 'Only a meeting seats workers at the meeting table: call one in the meeting room' : 'A meeting seats its workers at the meeting table';
@@ -244,17 +250,17 @@ export class WorkerManager {
       if (paused) return paused;
     }
     const signIn = providerAdapter(selectedProvider)?.signIn;
-    if (owner && signIn && this.runAs && !this.runAs.claudeReady(owner)) return this.runAs.why(signIn);
+    if (owner && signIn && this.runAs && !this.runAs.ready(owner, signIn)) return this.runAs.why(signIn);
     const full = this.capacity?.full();
     if (full) return full;
     const used = new Set([...this.workers.values()].map((w) => w.info.name.replace(/ 🐚$/, '')));
     const agent = seat.station && STATION_AGENT[seat.station];
-    const name = agent ? agent.name : (NAMES.find((n) => !used.has(n)) ?? `Worker ${this.workers.size + 1}`);
+    const name = seat.station ? stationName(seat.station, this.prompts) : (NAMES.find((n) => !used.has(n)) ?? `Worker ${this.workers.size + 1}`);
     const id = randomBytes(6).toString('hex');
     let wt: WorkerInfo['worktree'] = meeting?.worktree;
     let others: WorkerRepo[] | undefined;
     if (worktree) {
-      const slug = `${name.toLowerCase()}-${id.slice(0, 4)}`;
+      const slug = `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${id.slice(0, 4)}`; // a branch name: "Worker 29" has a space
       const made = repos.length ? this.makeWorkspace(slug, repos) : this.trees.create(slug);
       if (typeof made === 'string') return made;
       if ('repos' in made) {
@@ -279,7 +285,7 @@ export class WorkerManager {
       acked: true,
       createdBy: by,
       createdAt: Date.now(),
-      ...(via ? { via } : {}),
+      ...more, byPerson: person || undefined,
       prompt: kind === 'shell' ? undefined : prompt?.trim() || undefined,
       worktree: wt,
       repos: others,
@@ -295,7 +301,7 @@ export class WorkerManager {
     this.workers.set(id, w);
     if (info.prompt) this.tasks.notePrompt(w, info.prompt);
     // A board agent is told what it's there for ahead of its first request (which is what shows).
-    this.launch(w, seat.station && info.prompt ? `${stationBrief(seat.station, this.prompts)}\n\n${info.prompt}` : info.prompt, undefined);
+    this.launch(w, seat.station && info.prompt ? `${stationBrief(seat.station, this.prompts)}\n\n${info.prompt}` : briefed(info, this.prompts), undefined);
     this.persist();
     return info;
   }
@@ -316,7 +322,7 @@ export class WorkerManager {
     w.info.exitCode = undefined;
     const station = DESK_BY_ID.get(w.info.deskId)?.station;
     // A board agent with no session to carry on starts over, so it needs telling what it's for again.
-    const first = prompt && station && !w.info.sessionId ? `${stationBrief(station, this.prompts)}\n\n${prompt}` : prompt;
+    const first = prompt && station && !w.info.sessionId ? `${stationBrief(station, this.prompts)}\n\n${prompt}` : prompt && !w.info.sessionId ? briefed(w.info, this.prompts, prompt) : prompt;
     if (prompt) {
       w.info.activity = truncate(prompt, 80);
       this.tasks.notePrompt(w, prompt);
@@ -328,18 +334,20 @@ export class WorkerManager {
     return undefined;
   }
 
+  restart = (id: string) => restartWorker(this.ctx, id); // back on the same session, with the secrets it's granted now
+
   /**
    * A request for the agent standing by a board (see STATIONS): typed into its session, which is woken
    * up with it if it's asleep, or it's hired there with it when nobody is. Returns what went wrong, or
    * the agent and whether it was just hired.
    */
-  station(deskId: string, by: string, text: string, owner?: string): { info: WorkerInfo; hired: boolean } | string {
+  station(deskId: string, by: string, text: string, owner?: string, office?: OfficeHire): { info: WorkerInfo; hired: boolean } | string {
     if (!DESK_BY_ID.get(deskId)?.station) return 'There is no agent to ask there';
     const clean = text.replace(/\r\n?/g, '\n').trim();
     if (!clean) return 'Empty prompt';
     const w = [...this.workers.values()].find((x) => x.info.deskId === deskId);
     if (!w) {
-      const info = this.spawn(deskId, by, clean, false, 'agent', undefined, undefined, undefined, undefined, owner);
+      const info = this.spawn(deskId, by, clean, false, 'agent', undefined, undefined, undefined, undefined, owner, [], { office });
       return typeof info === 'string' ? info : { info, hired: true };
     }
     // Typed into the question it's asking, the prompt would answer it.
@@ -384,6 +392,7 @@ export class WorkerManager {
     } catch {
       // already gone
     }
+    w.approval?.stop();
     w.term?.dispose();
     this.scrollback.remove(id);
     this.drops.remove(id);
@@ -458,19 +467,10 @@ export class WorkerManager {
   write(id: string, data: string, by: string) {
     const w = this.workers.get(id);
     if (!w) return;
-    if (w.dsh) {
-      // ACP has no terminal: the session buffers these into a line and submits it on Enter.
-      w.dsh.writeInput(data);
-      let changed = this.typed(w, by);
-      if (w.info.status === 'needs_input' && w.info.acked === false) {
-        w.info.acked = true;
-        changed = true;
-      }
-      if (changed) this.emitUpdate(w);
-      return;
-    }
-    if (!w.pty) return;
-    w.pty.write(data);
+    // ACP has no terminal: the session buffers these into a line and submits it on Enter.
+    if (w.dsh) w.dsh.writeInput(data);
+    else if (w.pty) w.pty.write(data);
+    else return;
     let changed = this.typed(w, by);
     if (w.info.status === 'needs_input' && w.info.acked === false) {
       w.info.acked = true;
@@ -602,6 +602,7 @@ export class WorkerManager {
     clearInterval(this.saveTimer);
     for (const w of this.workers.values()) {
       clearTimeout(w.scanTimer);
+      w.approval?.stop();
       this.scanUsage(w);
       // Before the process goes, so the next office shows what it was doing, not how it was stopped.
       if (w.unsaved) this.saveScrollback(w);
@@ -648,12 +649,8 @@ export class WorkerManager {
     const before = w.term && w.ser ? terminalTail(w.term, w.ser, SCROLLBACK) : this.scrollback.load(info.id);
     const prelude = before ? `${before}\r\n${restarted ? RESTORED_NOTE : ''}` : undefined;
     const term = this.newTerm(w);
-    if (prelude) {
-      // Writes are parsed in order, so this lands before anything the new process prints.
-      term.write(prelude, () => {
-        if (w.term === term) w.fresh = term.registerMarker(0);
-      });
-    }
+    // Writes are parsed in order, so this lands before anything the new process prints.
+    if (prelude) writeBefore(w, term, prelude);
 
     const shell = defaultShell();
     const isShell = info.kind === 'shell';
@@ -664,7 +661,7 @@ export class WorkerManager {
     const commandPath = isShell ? undefined : configured ? this.agentPath : resolveCommand(command);
     const base = isShell ? (WIN && !process.env.SHELL ? [] : ['-l']) : configured ? [...this.agentArgs] : [];
     // Its provider's command line, and anything it sets for this run (see ProviderAdapter.launch).
-    const plan: LaunchPlan = adapter ? adapter.launch({ h: this.handleOf(w), args: base, prompt, resumeSessionId, station: DESK_BY_ID.get(info.deskId)?.station, cwd, setup: this.setups[adapter.id] }) : { args: base };
+    const plan: LaunchPlan = adapter ? adapter.launch({ h: this.handleOf(w), args: base, prompt, resumeSessionId, station: DESK_BY_ID.get(info.deskId)?.station, supervisor: startsWithAdvisor(info, this.list()), cwd, setup: this.setups[adapter.id] }) : { args: base };
     const { args } = plan;
     if (plan.rotateToken) w.hookToken = randomBytes(16).toString('hex');
     const env = childEnv();
@@ -676,8 +673,7 @@ export class WorkerManager {
       AGENT_OFFICE_HOOK_TOKEN: w.hookToken,
     });
     Object.assign(env, plan.env);
-    // Whichever agent it runs, a worker reaches the office's workers with office-workers, and a board
-    // agent the queue with office-queue.
+    // Any worker reaches the office's workers with office-workers, and a board agent the queue with office-queue.
     if (this.officeBin) {
       // Windows spells it Path.
       const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
@@ -688,12 +684,13 @@ export class WorkerManager {
     // find that checkout (and switch its branch, say) instead of saying it's no repository.
     if (info.repos?.length) env.GIT_CEILING_DIRECTORIES = [path.dirname(cwd), env.GIT_CEILING_DIRECTORIES].filter(Boolean).join(path.delimiter);
     if (w.owner && this.runAs) {
-      if (adapter?.signIn && !this.runAs.claudeReady(w.owner)) {
-        this.startFailed(w, `whoever hired ${info.name} (${info.createdBy}) isn't signed in to Claude — they can sign in under ☰ → 🔐 Your sign-ins, then press R here`);
+      if (adapter?.signIn && !this.runAs.ready(w.owner, adapter.signIn)) {
+        this.startFailed(w, `whoever hired ${info.name} (${info.createdBy}) isn't signed in to ${SIGN_IN_NAMES[adapter.signIn]} — they can sign in under ☰ → 🔐 Your sign-ins, then press R here`);
         return;
       }
       this.runAs.apply(w.owner, env, [this.dir, cwd]);
     }
+    this.secrets?.apply({ id: info.id, name: info.name, agent: isShell ? 'shell' : (info.provider ?? this.defaultProvider), owner: w.owner }, env); // last: a grant in Secrets wins
     adapter?.usage?.locate?.(this.handleOf(w), cwd, env);
 
     if (adapter?.transport === 'acp') {
@@ -745,9 +742,8 @@ export class WorkerManager {
     const term = this.newTerm(w);
     // Scrollback and all, the history from before this run included: only what it prints from here
     // on can say it's stuck on a login.
-    term.write(adopted.snapshot, () => {
-      if (w.term === term) w.fresh = term.registerMarker(0);
-    });
+    // One that never started is still on the screen it stopped at: out of usage, if that's what it says.
+    writeBefore(w, term, this.secrets ? this.secrets.mask(adopted.snapshot) : adopted.snapshot, () => (w.bootBlocked ? checkScreen : resumeApproval)(w, (status) => this.setStatus(w, status)));
     this.setTitle(w, adopted.title);
     // A hook that came in since the office started already says how it's doing.
     if (info.status === 'offline') {
@@ -757,6 +753,8 @@ export class WorkerManager {
       info.waitingSince = saved.waitingSince;
     }
     const adapter = providerAdapter(info.provider);
+    // Still waiting where its start left it (see follow), not asking something in the middle of a turn.
+    if (info.status === 'needs_input' && adapter?.bootHint && info.activity === adapter.bootHint) w.bootBlocked = true;
     const locate = adapter?.usage?.locate;
     if (locate) locate(this.handleOf(w), this.cwd(info), childEnv());
     this.follow(w, adopted.pty, term, undefined);
@@ -787,13 +785,10 @@ export class WorkerManager {
     const { info } = w;
     const adapter = info.kind === 'agent' ? providerAdapter(info.provider) : undefined;
     w.pty = proc;
-    proc.onData((data) => {
-      term.write(data);
-      w.screenDirty = true;
-      w.unsaved = true;
-      if (w.viewers.size) this.events.data(info.id, data, [...w.viewers.keys()]);
-    });
+    const screen = screenWriter(w, term, this.events, this.secrets); // hides secrets' values (☰ → Secrets)
+    proc.onData(screen.write);
     proc.onExit(({ exitCode, error, lost }) => {
+      screen.flush();
       if (w.pty === proc || !w.pty) adapter?.exited?.(this.handleOf(w), this.cwd(info)); // not for a run it has since replaced
       if (w.pty !== proc || this.workers.get(info.id) !== w) return;
       w.pty = undefined;
@@ -819,11 +814,7 @@ export class WorkerManager {
       clockWork(info, 'exited');
       info.status = 'exited';
       const hint = info.kind === 'shell' ? ' — press R to restart' : info.sessionId ? ' — press R to resume' : '';
-      const msg = `\r\n\x1b[2m[${info.name} exited with code ${exitCode}${hint}]\x1b[0m\r\n`;
-      term.write(msg);
-      if (w.viewers.size) this.events.data(info.id, msg, [...w.viewers.keys()]);
-      w.screenDirty = true;
-      w.unsaved = true;
+      screen.write(`\r\n\x1b[2m[${info.name} exited with code ${exitCode}${hint}]\x1b[0m\r\n`);
       this.emitUpdate(w);
       this.persist();
       void this.worktrees.syncBranch(w);
@@ -910,10 +901,10 @@ export class WorkerManager {
     w.info.status = status;
     // Done, idle or asleep: it's not acting anything out any more.
     if (status !== 'working' && status !== 'needs_input') w.info.action = undefined;
-    // Nobody is looking at the terminal right now -> raise the flag (the worker jumps). A worker at the
-    // meeting table that ends its part is waiting on the meeting, not on anyone, so it stays quiet.
+    // Nobody is looking at the terminal right now -> raise the flag (the worker jumps). One that ends its
+    // turn at the meeting table, or with its boss still here, waits on nobody, so it stays quiet.
     if (status === 'done' || status === 'needs_input') {
-      w.info.acked = status === 'done' && (w.viewers.size > 0 || !!w.info.meeting);
+      w.info.acked = status === 'done' && (w.viewers.size > 0 || waitsOnNobody(w.info, (id) => this.workers.has(id)));
       w.info.waitingSince = Date.now();
     } else w.info.acked = true;
     this.emitUpdate(w);
@@ -977,6 +968,7 @@ export class WorkerManager {
         w.pendingPrompt = v;
       },
       setStatus: (status) => this.setStatus(w, status),
+      permissionAsked: () => approvalOf(w, (status) => this.setStatus(w, status))?.ask(),
       emit: () => this.emitUpdate(w),
       persist: () => this.persist(),
       notePrompt: (prompt) => this.tasks.notePrompt(w, prompt),
@@ -991,30 +983,6 @@ export class WorkerManager {
   /** Full screens for every running worker — sent to people as they walk in. */
   fullScreens() {
     return fullScreens(this.workers.values());
-  }
-
-  /**
-   * An agent can sit at its prompt without being usable: Claude stuck on a first-run screen, or not
-   * signed in on this machine (see ProviderAdapter.screen). Flag that as needing a human, and clear
-   * it once the screen moves on.
-   */
-  private checkBlocked(w: Worker) {
-    const blockedBy = w.info.kind === 'agent' ? providerAdapter(w.info.provider)?.screen?.blocked : undefined;
-    if (!w.term || !blockedBy) return;
-    const s = w.info.status;
-    if (s !== 'starting' && s !== 'idle' && !(w.bootBlocked && s === 'needs_input')) return;
-    // Only this run's output counts: a "Not logged in" in the scrollback from before is old news.
-    const text = screenText(w.term, w.term.buffer.active.type === 'normal' ? Math.max(0, w.fresh?.line ?? 0) : 0);
-    const blocked = blockedBy(text, s === 'starting' || !!w.bootBlocked);
-    if (blocked && s !== 'needs_input') {
-      w.bootBlocked = true;
-      w.info.activity = blocked;
-      this.setStatus(w, 'needs_input');
-    } else if (!blocked && w.bootBlocked && s === 'needs_input') {
-      w.bootBlocked = false;
-      w.info.activity = undefined;
-      this.setStatus(w, 'idle');
-    }
   }
 
   private saveScrollback(w: Worker) {

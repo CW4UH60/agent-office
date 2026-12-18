@@ -6,27 +6,14 @@
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import type { PlanLimits, PlanWindow } from '../shared/protocol.js';
+import { LimitsPoller } from './limits-poller.js';
 
-const POLL_MS = 2 * 60_000;
-/** Someone walking in, or clicking the meter, reads again, at most this often. */
-const MIN_GAP_MS = 20_000;
 const TIMEOUT_MS = 30_000;
-/** No plan limits to show (an API key, Bedrock, Vertex, signed out): look again much later. */
-const NO_PLAN_MS = 30 * 60_000;
-/** After this many failed reads in a row (no network, a `claude` too old to answer), wait longer. */
-const FAILS_BEFORE_BACKOFF = 3;
-const BACKOFF_MS = 10 * 60_000;
 const LABEL_MAX = 24;
 
-export class PlanLimitsReader {
-  private limits: PlanLimits = { windows: [], at: 0 };
+export class PlanLimitsReader extends LimitsPoller {
   /** Per-model weeks from the last answer that listed them; an answer from Claude Code's cache may not. */
   private modelWeeks: PlanWindow[] = [];
-  private timer: NodeJS.Timeout | undefined;
-  private running = false;
-  private lastRead = 0;
-  private fails = 0;
-  private closed = false;
 
   /**
    * @param claude the `claude` binary, or null when it isn't installed (nothing is ever shown)
@@ -36,57 +23,17 @@ export class PlanLimitsReader {
   constructor(
     private claude: string | null,
     private env: Record<string, string>,
-    private wanted: () => boolean,
-    private onChange: (limits: PlanLimits) => void,
+    wanted: () => boolean,
+    onChange: (limits: PlanLimits) => void,
   ) {
-    this.schedule(0);
+    super(claude !== null, wanted, onChange);
   }
 
-  get state(): PlanLimits {
-    return this.limits;
+  protected ask() {
+    return ask(this.claude!, this.env);
   }
 
-  /** Reads now, unless a read is running or one just finished. */
-  refresh() {
-    if (this.running || Date.now() - this.lastRead < MIN_GAP_MS) return;
-    this.schedule(0);
-  }
-
-  close() {
-    this.closed = true;
-    clearTimeout(this.timer);
-  }
-
-  private schedule(ms: number) {
-    if (this.closed || !this.claude) return;
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.read(), ms);
-    this.timer.unref();
-  }
-
-  private async read() {
-    if (!this.wanted()) return this.schedule(POLL_MS);
-    this.running = true;
-    const answer = await ask(this.claude!, this.env);
-    this.running = false;
-    this.lastRead = Date.now();
-    if (this.closed) return;
-    let next = POLL_MS;
-    if (answer === null) {
-      if (++this.fails >= FAILS_BEFORE_BACKOFF) {
-        this.fails = 0;
-        next = BACKOFF_MS;
-      }
-    } else {
-      this.fails = 0;
-      this.limits = this.parse(answer);
-      if (!this.limits.windows.length) next = NO_PLAN_MS;
-      this.onChange(this.limits);
-    }
-    this.schedule(next);
-  }
-
-  private parse(answer: any): PlanLimits {
+  protected parse(answer: any): PlanLimits {
     const rl = answer?.rate_limits;
     const plan = typeof answer?.subscription_type === 'string' ? answer.subscription_type.slice(0, LABEL_MAX) : undefined;
     if (answer?.rate_limits_available === false || !rl || typeof rl !== 'object') {

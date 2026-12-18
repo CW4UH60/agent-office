@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
 import path from 'node:path';
 import type { ThemePick, ThemeState } from '../shared/protocol.js';
 import { activeTheme, isThemePick } from '../shared/theme.js';
@@ -73,7 +74,7 @@ export class Themes {
 
   private persist() {
     try {
-      writeFileSync(this.path, JSON.stringify(this.saved ?? {}, null, 2), { mode: 0o600 });
+      writeFileAtomic(this.path, JSON.stringify(this.saved ?? {}, null, 2));
     } catch {
       // disk issues shouldn't take the office down
     }

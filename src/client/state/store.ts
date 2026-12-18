@@ -142,7 +142,14 @@ export class Store {
   }
 
   emit(topic: Topic) {
-    this.subs.get(topic)?.forEach((fn) => fn());
+    // One follower that throws mustn't keep the topic from the rest.
+    this.subs.get(topic)?.forEach((fn) => {
+      try {
+        fn();
+      } catch (err) {
+        console.error(`A follower of '${topic}' threw:`, err);
+      }
+    });
   }
 
   /** The floor you're on. */

@@ -12,17 +12,20 @@ import { run } from './process.js';
 import type { OpenedPr, Worker, WorkerContext } from './types.js';
 import { truncate } from './util.js';
 import { originRepo } from './worktree.js';
+import { originRemote } from '../remote-floors.js';
 
 const PR_TITLE_MAX = 72;
 const PR_TASK_MAX = 2500;
 /** Around the list of a change's pull requests in each of their descriptions, so it can be brought up to date. */
 const RELATED_START = '<!-- agent-office:related -->';
 const RELATED_END = '<!-- /agent-office:related -->';
-/** `gh pr create` being run, alone or in a longer line: not one that only names it (a grep for it, a quoted string). */
-const CREATES_PR = /(?:^|[\s;&|(])gh\s+pr\s+create\b/;
+/** `gh pr create` (or GitLab's `glab mr create`) being run, alone or in a longer line: not one that only names it (a grep for it, a quoted string). */
+const CREATES_PR = /(?:^|[\s;&|(])(?:gh\s+pr|glab\s+mr)\s+create\b/;
 /** How many of the pull requests a worker opened before its latest are remembered. */
 const MAX_PAST_PRS = 20;
 const PR_URL = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/g;
+/** A merge request on a GitLab: host/group/project, and its number. */
+const MR_URL = /https:\/\/([\w.-]+(?::\d+)?\/(?:[\w.-]+\/)+[\w.-]+)\/-\/merge_requests\/(\d+)/g;
 
 /**
  * The pull request a worker opened itself, read off a shell command it ran and what that printed:
@@ -31,7 +34,7 @@ const PR_URL = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/g;
  */
 export function ownPr(command: unknown, output: string): { repo: string; number: number; url: string } | undefined {
   if (typeof command !== 'string' || !CREATES_PR.test(command)) return undefined;
-  const last = [...output.matchAll(PR_URL)].pop();
+  const last = [...output.matchAll(PR_URL), ...output.matchAll(MR_URL)].sort((a, b) => (a.index ?? 0) - (b.index ?? 0)).pop();
   return last && { repo: last[1], number: Number(last[2]), url: last[0] };
 }
 
@@ -45,7 +48,7 @@ async function findOpenPr(branch: string, cwd: string): Promise<{ number: number
 async function createPr(branch: string, base: string | undefined, title: string, body: string, cwd: string, as?: GhAs): Promise<{ number: number; url: string }> {
   const out = await gh(['pr', 'create', '--head', branch, ...(base ? ['--base', base] : []), '--title', title, '--body', body], cwd, 60_000, as?.env);
   const url = out.trim().split('\n').pop() ?? '';
-  const number = Number(/\/pull\/(\d+)/.exec(url)?.[1]);
+  const number = Number(/\/(?:pull|merge_requests)\/(\d+)/.exec(url)?.[1]);
   if (!number) throw new Error(`gh did not return a pull request URL (${truncate(out, 120)})`);
   return { number, url };
 }
@@ -111,7 +114,8 @@ export class WorkerPrs {
     if (!pr) return;
     const { info } = w;
     const same = (repo?: string) => repo?.toLowerCase() === pr.repo.toLowerCase();
-    this.origin ??= { repo: originRepo(this.ctx.dir) };
+    // owner/name on GitHub, or host/group/project on a GitLab, as ownPr names it.
+    this.origin ??= { repo: originRepo(this.ctx.dir) ?? originRemote(this.ctx.dir)?.key };
     const other = same(this.origin.repo) ? undefined : info.repos?.find((r) => same(r.repo));
     if (!same(this.origin.repo) && !other) return;
     if ((other ?? info).pr?.number === pr.number) return;

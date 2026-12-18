@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
 import path from 'node:path';
 import type { JailState, Prisoner, WorkerInfo } from '../shared/protocol.js';
 
@@ -64,7 +65,7 @@ export class Jail {
 
   private save() {
     try {
-      writeFileSync(this.file, JSON.stringify({ prisoners: this.prisoners, bones: this.bones }, null, 2), { mode: 0o600 });
+      writeFileAtomic(this.file, JSON.stringify({ prisoners: this.prisoners, bones: this.bones }, null, 2));
     } catch {
       // disk issues shouldn't take the office down
     }

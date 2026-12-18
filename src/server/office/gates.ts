@@ -14,7 +14,7 @@ export function gates(ctx: Ctx): Gates {
    */
   const takeIssue = (c: Client, floor: Floor, n: number) => {
     floor.queue.dropIssue(n);
-    const as = c.accountId ? ctx.signins.ghAs(c.accountId) : undefined;
+    const as = floor.actingAs(c.accountId);
     if (typeof as === 'string') return ctx.warn(c, `Couldn't assign issue #${n} on GitHub: ${as}`);
     void floor.github.claim(n, as).then((err) => ctx.warn(c, err && `Couldn't assign issue #${n} on GitHub: ${err}`));
   };
@@ -27,7 +27,7 @@ export function gates(ctx: Ctx): Gates {
   const withSignIn = (c: Client, which: SignInKind | undefined, go: () => void, refused?: (why: string) => void) => {
     const { signins } = ctx;
     const id = c.accountId;
-    const ready = (a: string) => (which === 'claude' ? signins.claudeReady(a) : signins.githubReady(a));
+    const ready = (a: string) => !which || signins.ready(a, which);
     if (!which || !id || ready(id)) return go();
     void signins.look(id, true).then(() => {
       if (c.out || c.ws.readyState !== WebSocket.OPEN) return;
@@ -52,8 +52,16 @@ export function gates(ctx: Ctx): Gates {
       go();
     });
   };
-  /** Runs `go` with how the office acts on GitHub for `c`: as them, or as itself (no account, or an admin's choice). */
-  const withGitHub = (c: Client, go: (as: GhAs | undefined) => void, refused?: (why: string) => void) =>
+  /**
+   * Runs `go` with how the office acts on GitHub for `c`: as them, or as itself (no account, or an
+   * admin's choice). On a GitLab `floor` no GitHub sign-in is needed: its boards act as a GitLab
+   * identity from Secrets (Floor.actingAs).
+   */
+  const withGitHub = (c: Client, go: (as: GhAs | undefined) => void, refused?: (why: string) => void, floor?: Floor) => {
+    if (floor?.def.remote) {
+      const as = floor.actingAs(c.accountId);
+      return typeof as === 'string' ? (refused ?? ((why: string) => ctx.warn(c, why)))(as) : go(as);
+    }
     withSignIn(
       c,
       'github',
@@ -65,8 +73,9 @@ export function gates(ctx: Ctx): Gates {
       },
       refused,
     );
-  /** Needs a Claude sign-in of its own when the worker it starts runs Claude. */
-  const claudeFor = (provider: string | undefined): SignInKind | undefined => (provider === 'claude' ? 'claude' : undefined);
+  };
+  /** The sign-in of its own the worker it starts needs: Claude to run Claude, ChatGPT / Codex to run Codex. */
+  const claudeFor = (provider: string | undefined): SignInKind | undefined => (provider === 'claude' || provider === 'codex' ? provider : undefined);
 
   return { takeIssue, withSignIn, withFreshBase, withGitHub, claudeFor };
 }

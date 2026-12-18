@@ -2,6 +2,7 @@
 
 import type { AgentEffort, AgentProvider } from './agents.js';
 import type { Usage } from './usage.js';
+import type { RoleChoice, WorkerRole } from '../roles.js';
 
 export type WorkerStatus =
   | 'starting' // PTY launched, agent booting
@@ -26,6 +27,21 @@ export interface WorkerTask {
   summary: string;
 }
 
+/**
+ * What a worker that ended its turn is still waiting on, after which it carries on by itself: something
+ * it's `watching` (a monitor), a job `waiting` to finish (a command or an agent in the background), or a
+ * wake-up it `scheduled`.
+ */
+export interface WorkerPause {
+  kind: 'watching' | 'waiting' | 'scheduled';
+  /** What, in its own words: "Wait for the pipeline". */
+  what: string;
+  /** How many other things it's waiting on too. */
+  more?: number;
+  /** When a scheduled one wakes it (ms), when known. */
+  until?: number;
+}
+
 export interface WorkerInfo {
   id: string;
   /** 'agent' runs the selected provider; 'shell' is a plain shared login shell. */
@@ -35,6 +51,8 @@ export interface WorkerInfo {
   model?: string;
   /** Reasoning effort requested for this worker, when one was chosen. */
   effort?: AgentEffort;
+  /** The job it was hired for (see shared/roles.ts), which it was told ahead of its first task. None: a generalist. */
+  role?: WorkerRole;
   deskId: string;
   name: string;
   color: string;
@@ -45,6 +63,13 @@ export interface WorkerInfo {
   waitingSince?: number;
   createdBy: string;
   createdAt: number;
+  /**
+   * The workers above it, for one another worker hired (see shared/ranks.ts): the one that hired it
+   * first, then that one's own, up to whoever the task started with. Ids, some of them gone home since.
+   */
+  chain?: string[];
+  /** A person hired it, from the office's page: not another worker, the queue, a meeting, a hand-off or a dispatch. */
+  byPerson?: true;
   prompt?: string;
   /**
    * Set when the worker runs in its own git worktree (path relative to the office dir). `from` is
@@ -84,6 +109,8 @@ export interface WorkerInfo {
   activity?: string;
   /** What its latest tool call is, for the worker to act out while it works. */
   action?: WorkerAction;
+  /** What it was waiting on as its last turn ended. Only means anything while it's `done` (see client/shared/paused.ts): its next turn ends with its own. */
+  pausedOn?: WorkerPause;
   /** Written by a small model from its prompts and recent tool calls (see server/tasks.ts). */
   task?: WorkerTask;
   /** Reported session tokens and cost, when the provider supplies them (agents only). */
@@ -176,8 +203,9 @@ export interface JailState {
 
 export type WorkerClientMsg =
   /** With `issue`, the worker is there for that GitHub issue: it moves to In progress at once, is assigned on GitHub (which keeps it there) and taken off the queue. */
+  /** With `role`, the worker is hired for that job; 'auto' is whichever job its prompt calls for (see shared/roles.ts). */
   /** With `repos` (other floors' ids), the worker works in their repositories too, each in a worktree of its own (see WorkerInfo.repos). */
-  | { t: 'worker.spawn'; deskId: string; prompt?: string; worktree?: boolean; kind?: WorkerKind; provider?: AgentProvider; model?: string; effort?: AgentEffort; issue?: number; repos?: string[]; via?: 'herald' }
+  | { t: 'worker.spawn'; deskId: string; prompt?: string; worktree?: boolean; kind?: WorkerKind; provider?: AgentProvider; model?: string; effort?: AgentEffort; role?: RoleChoice; issue?: number; repos?: string[]; via?: 'herald' }
   | { t: 'worker.resume'; workerId: string }
   | { t: 'worker.kill'; workerId: string; cleanup?: WorktreeCleanup }
   /** Asks what the worker's worktree holds; answered with a `worker.worktree` message. */

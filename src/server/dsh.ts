@@ -786,7 +786,7 @@ export class DshSession {
     child.stderr.on('data', (chunk: string) => {
       stderr = (stderr + chunk).slice(-MAX_TEXT);
     });
-    child.on('error', (err) => this.finish(-1, err.message));
+    child.on('error', (err) => this.finish(-1, err.message)).stdin.on('error', () => {}); // a write as it dies (EPIPE) is the exit handler's to report, not a crash
     child.on('exit', (code) => this.finish(code, stderr.trim() || undefined));
 
     void this.handshake();
@@ -1142,7 +1142,7 @@ export class DshSession {
     const quiet = this.closing;
     for (const waiter of this.pending.values()) waiter.reject(new Error('the DeepSeek Harness process ended'));
     this.pending.clear();
-    this.child = undefined;
+    if (this.child?.exitCode === null && this.child.signalCode === null) this.child.kill(); // a handshake that failed leaves it running
     this.events.exit(code, error, quiet);
   }
 }

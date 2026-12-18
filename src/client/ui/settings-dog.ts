@@ -59,7 +59,7 @@ export function dogSetting(net: Net, frame: (body: Node[]) => HTMLElement): { se
   };
   dogSave.addEventListener('click', renameDog);
   dogInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') renameDog();
+    if (e.key === 'Enter' && !e.isComposing) renameDog();
   });
 
   return { section: dogSection, paint: paintDog };

@@ -37,6 +37,9 @@ export interface ListedWorktree {
 }
 
 /** Git plumbing for the worktrees the office makes for its workers: hiring, sending home and pruning. */
+/** How long `git worktree add` gets to write a checkout out. */
+const ADD_TIMEOUT_MS = 120_000;
+
 export class Worktrees {
   /** The project dir with symlinks resolved, so it compares with the paths git prints. */
   private readonly root: string;
@@ -45,7 +48,11 @@ export class Worktrees {
   /** The last fetch's error, so the office's log says it once rather than on every hire. */
   private fetchError?: string;
 
-  constructor(private dir: string) {
+  constructor(
+    private dir: string,
+    /** What git needs, on top of the office's own environment, to sign in to origin: a floor that isn't on GitHub (remote-floors.ts). */
+    private gitEnv: () => Record<string, string> = () => ({}),
+  ) {
     this.root = real(dir);
   }
 
@@ -59,14 +66,21 @@ export class Worktrees {
    * returns is relative to `root`.
    */
   create(slug: string, sub?: string, root = this.dir): (Required<Omit<WorktreeRef, 'made'>> & { from?: string; note?: string }) | string {
+    const rel = path.join(WORKTREES_DIR, slug, sub ?? '');
+    const branch = `${BRANCH_PREFIX}${slug}`;
+    const abs = path.resolve(root, rel);
+    // A branch or folder of that name already here is someone's: what failed over it isn't cleaned up after.
+    const ours = !this.quiet(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) && !existsSync(abs);
     try {
       const from = this.currentBranch();
       const { base, note } = this.startPoint(from);
-      const rel = path.join(WORKTREES_DIR, slug, sub ?? '');
-      const branch = `${BRANCH_PREFIX}${slug}`;
-      this.gitSync(['worktree', 'add', '-b', branch, path.resolve(root, rel), base]);
+      // A big checkout takes a while to write out: cut off at the usual 20s, it never finishes.
+      this.gitSync(['worktree', 'add', '-b', branch, abs, base], this.dir, ADD_TIMEOUT_MS);
       return { path: rel, branch, base, from, note };
     } catch (err) {
+      // Half made (cut off, or the disk filled): the folder, git's entry for it and the new branch
+      // would stay behind for every try otherwise.
+      if (ours) for (const args of [['worktree', 'remove', '--force', abs], ['worktree', 'prune'], ['branch', '-D', branch]]) this.quiet(args);
       return `Could not create a git worktree: ${gitError(err)}`;
     }
   }
@@ -83,7 +97,7 @@ export class Worktrees {
     const from = this.currentBranch();
     if (!from || !this.hasOrigin()) return undefined;
     // Never stop to ask for a password: there's nobody at the office's terminal to type it.
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', ...this.gitEnv() };
     this.fetching = execFileP('git', ['fetch', '--quiet', '--no-tags', 'origin', from], { cwd: this.dir, env, timeout: FETCH_TIMEOUT_MS })
       .then(
         () => (this.fetchError = undefined),
@@ -342,8 +356,17 @@ export class Worktrees {
     return within(path.join(this.root, WORKTREES_DIR), real(abs));
   }
 
-  private gitSync(args: string[], cwd = this.dir): string {
-    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000 }).trim();
+  /** What git says, or undefined when it fails (the answer is no, or there's nothing to do). */
+  private quiet(args: string[]): string | undefined {
+    try {
+      return this.gitSync(args);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private gitSync(args: string[], cwd = this.dir, timeout = 20_000): string {
+    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout }).trim();
   }
 
   private async git(args: string[], cwd = this.dir): Promise<string> {

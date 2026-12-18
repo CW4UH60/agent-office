@@ -7,9 +7,9 @@ import type { DeskView } from '../../world/types';
 import type { Ways } from '../../world/world';
 import { mesh, toonUnique } from '../../world/toon';
 
-/** Walking pace on the way out, in m/s: no hurry any more. */
-const PACE = 2.3;
-/** Seconds sat at the desk while its things go in the box and the laptop shuts. */
+/** Walking pace on the way out, in m/s: off home with a spring in its step. */
+const PACE = 2.6;
+/** Seconds sat at the desk waving goodbye, while its backpack goes on and the laptop shuts. */
 const PACK = 0.9;
 /** Seconds hopping down off the chair (or the bean bag). */
 const HOP = 0.55;
@@ -20,7 +20,7 @@ const GONE = 0.6;
 /** Seconds for a shut laptop to shrink away. */
 const LAPTOP_GONE = 0.3;
 
-const FAREWELLS = ['😢 bye, everyone', '🥲 it was fun', '📦 welp', '😞 cleaning out my desk', '🥺 but my PR…', '😶 security is walking me out'];
+const FAREWELLS = ['👋 see you soon!', '😄 back tomorrow!', '🏡 home time!', '🌙 night, everyone!', '✌️ back in a bit', '😊 same time tomorrow?', '🎒 that’s a wrap!', '🥳 done for the day!'];
 
 // Leaving a floor with no exit door, by parachute off the balcony.
 /** Seconds climbing up onto the railing, then teetering on it. */
@@ -37,7 +37,7 @@ const TURN = 1.2;
 /** Seconds for the chute to pop open, and to crumple on the ground once it's down. */
 const POP = 0.45;
 const CRUMPLE = 1.3;
-const JUMPS = ['🪂 geronimo!', '🪂 see ya!', '🪂 wheee!', '🪂 bye bye!', '🪂 I quit!'];
+const JUMPS = ['🪂 geronimo!', '🪂 see ya!', '🪂 wheee!', '🪂 bye bye!', '🪂 back soon!'];
 const CANOPIES = ['#ef476f', '#ffd166', '#06d6a0', '#118ab2', '#8338ec', '#ff8a5b'];
 
 /** Seen from below too, so both sides of the fabric. */
@@ -139,11 +139,12 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const pick = <T>(xs: readonly T[]): T => xs[Math.floor(Math.random() * xs.length)];
 
 /**
- * Workers who've been sent home. Each one packs its things into a cardboard box while its laptop
- * shuts, hops down off its chair, and walks out of the building with the box (see wayHome): out the
- * exit door, down the steps and off along the sidewalk, where it's gone. Only the bottom floor has
- * an exit door, so from the floors above it goes out onto the balcony instead, climbs up on the
- * railing and jumps, and its parachute brings it down onto the lot out front, box and all.
+ * Workers who've been sent home: done for the day, and back soon. Each one smiles, waves goodbye and
+ * puts its backpack on while its laptop shuts, hops down off its chair, and walks out of the building
+ * with a spring in its step (see wayHome): out the exit door, down the steps and off along the
+ * sidewalk, where it's gone. Only the bottom floor has an exit door, so from the floors above it goes
+ * out onto the balcony instead, climbs up on the railing and jumps, and its parachute brings it down
+ * onto the lot out front, waving all the way.
  */
 export class Departures {
   private leavers: Leaver[] = [];

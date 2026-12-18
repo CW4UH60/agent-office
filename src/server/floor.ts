@@ -3,12 +3,15 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import type { ChangesState, FloorInfo, PeerInfo, ProjectInfo, ServerMsg, WorkerInfo } from '../shared/protocol.js';
 import { isBusy } from '../shared/status.js';
+import { isOperationsFloor } from '../shared/floors.js';
 import { DESK_BY_ID } from '../shared/layout.js';
 import type { FloorDef } from './building.js';
 import { excludeFromGit } from './config.js';
 import { agentProviders, configuredProvider } from './agents.js';
 import { WorkerManager, workedMs, type HookEnv, type RunAs } from './workers.js';
-import { GitHub, MergeWatch } from './github.js';
+import { checkKeyManagers, type HireRule } from './workers/hiring.js';
+import type { Secrets } from './secrets.js';
+import { GitHub, MergeWatch, routeGh } from './github.js';
 import type { GhAs } from './signins.js';
 import { TaskQueue } from './queue.js';
 import { Changes } from './changes.js';
@@ -23,10 +26,16 @@ import { Jukebox } from './jukebox.js';
 import { Whiteboard } from './whiteboard.js';
 import { MeetingRoom } from './meetings.js';
 import { Worktrees, type WorktreeCleanup } from './worktrees.js';
+import { notOnGitHub, officeGitEnv } from './remote-floors.js';
+import { gitlabGh } from './gitlab-gh.js';
+import { asGitLab, workerLogin } from './gitlab-workers.js';
+import { glabText, mrWords } from '../shared/forge-words.js';
+import { floorRepo, normalizeRemote } from '../shared/remotes.js';
 import { landedWork, landedWorkers, type Landed } from './leave-on-merge.js';
 import type { Ledger } from './usage.js';
 import type { Capacity } from './machine.js';
 import { officePrompt, type PromptSource } from './prompts.js';
+import { nameStationAgents } from './stations.js';
 
 type ToastLevel = 'info' | 'warn' | 'error';
 
@@ -45,6 +54,10 @@ export interface FloorContext {
   prompts: PromptSource;
   /** Workers hired by an account run on its own sign-ins (see signins.ts). */
   runAs?: RunAs;
+  /** Who may hire: anyone as their own account, only admins for the office (see workers/hiring.ts). */
+  hiring: HireRule;
+  /** What an admin keeps in ☰ → Secrets, and who gets it (see secrets.ts). */
+  secrets?: Secrets;
   /** How to run gh as an account: its own sign-in, the office's (undefined), or why it can't. */
   ghAs(owner: string | undefined): GhAs | undefined | string;
   /** To everyone on this floor. */
@@ -143,6 +156,43 @@ export class Floor {
   /** Workers across repositories whose worktrees are being checked before they go home. */
   private landing = new Set<string>();
 
+  /** What the boards run in place of gh on a floor that isn't on GitHub: its GitLab's API, or why they can't read it. */
+  private remoteBoards(def: FloorDef, ctx: FloorContext) {
+    const remote = normalizeRemote(def.remote);
+    if (!remote || !ctx.secrets) return () => Promise.reject(new Error(notOnGitHub(def.remote!)));
+    const runner = gitlabGh(remote, (host) => ctx.secrets!.gitlabTokens(host), def.remoteAs, { actAs: (host) => ctx.secrets!.boardsToken(host) });
+    // gh run anywhere in this checkout (a worker's merge request from its desk or Changes window) goes to this GitLab too.
+    routeGh(def.dir, runner);
+    return runner;
+  }
+
+  /**
+   * Who a worker's merge request goes out as when it's opened from its desk or Changes window: on a
+   * GitLab floor, the GitLab identity Secrets grants the worker (else the floor's own), so it carries
+   * the worker's name like its commits; on GitHub, `as` (whoever pressed the button).
+   */
+  prAs(workerId: string, as: GhAs | undefined): GhAs | undefined {
+    const remote = normalizeRemote(this.def.remote);
+    const secrets = this.ctx.secrets;
+    if (!remote || !secrets) return as;
+    const w = this.workers.get(workerId);
+    const all = secrets.gitlabTokens(remote.host);
+    const login = (w && workerLogin(secrets, { id: w.id, agent: w.kind === 'shell' ? 'shell' : (w.provider ?? ''), floor: this.id, owner: this.workers.ownerOf(w.id) }, remote.host)) ?? all.find((l) => l.username === this.def.remoteAs) ?? all[0];
+    return login ? asGitLab(login) : as;
+  }
+
+  /**
+   * How a board action `account` takes here goes out. On GitHub, as their own gh sign-in (or the
+   * office's, or why not). On GitLab, as their own identity if they ticked "Board actions act as me"
+   * on it in Secrets; else undefined, and gitlab-gh.ts acts as the office-wide pick, or says how to pick one.
+   */
+  actingAs(account: string | undefined): GhAs | undefined | string {
+    const remote = normalizeRemote(this.def.remote);
+    if (!this.def.remote) return this.ctx.ghAs(account);
+    const login = remote && account ? this.ctx.secrets?.boardsToken(remote.host, account) : undefined;
+    return login ? asGitLab(login) : undefined;
+  }
+
   constructor(
     readonly def: FloorDef,
     private ctx: FloorContext,
@@ -153,6 +203,8 @@ export class Floor {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     excludeFromGit(def.dir);
     this.project = projectInfo(def.dir, def.name, ctx.agentCmd, ctx.agentArgs);
+    // On a GitLab, the prompts the office writes for workers, board agents and meetings say glab and merge request.
+    const prompts: PromptSource = def.remote ? { text: (id) => glabText(ctx.prompts.text(id)), agent: () => ctx.prompts.agent(), words: mrWords } : ctx.prompts;
     this.docs = new Docs(def.dir);
     // Before the workers and the dog: the back office's desks are only there once it's built.
     this.plan = new FloorPlanStore(dataDir);
@@ -201,11 +253,19 @@ export class Floor {
       },
       ctx.ledger,
       ctx.capacity,
-      ctx.prompts,
+      prompts,
       ctx.runAs,
       ctx.dshProfile,
+      ctx.secrets && {
+        apply: (who, env) => void ctx.secrets!.apply({ ...who, floor: def.id }, env),
+        mask: (text) => ctx.secrets!.mask(text),
+        masker: (emit) => ctx.secrets!.masker(emit),
+      },
     );
     this.workers.wing = () => this.plan.wing;
+    this.workers.hiring = ctx.hiring;
+    checkKeyManagers(this.workers, ctx.hiring);
+    nameStationAgents(this.workers.list(), prompts);
 
     this.github = new GitHub(
       def.dir,
@@ -223,6 +283,9 @@ export class Floor {
         this.sendLandedHome();
         ctx.pullsChanged(this);
       },
+      // On a GitLab: the boards read that GitLab, as the identity the floor was cloned as (gitlab-gh.ts),
+      // and gh is never run in that checkout.
+      def.remote ? this.remoteBoards(def, ctx) : undefined,
     );
     // The 📋 task queue seats workers by itself: it watches the workers and links PRs from GitHub.
     this.queue = new TaskQueue(dataDir, this.workers, !!this.project.branch, {
@@ -233,7 +296,7 @@ export class Floor {
       },
       toast: (text, level) => ctx.toast(this, text, level),
       claimIssue: (issue, owner) => {
-        const as = ctx.ghAs(owner);
+        const as = this.actingAs(owner);
         return typeof as === 'string' ? Promise.resolve(as) : this.github.claim(issue, as);
       },
       refreshGitHub: () => void this.github.refresh(),
@@ -243,7 +306,8 @@ export class Floor {
         ctx.toast(this, '📋 The queue is empty: every task is done 🎉');
         ctx.emit(this, { t: 'gong', why: 'queue' });
       },
-      worktreeNote: () => officePrompt(ctx.prompts, 'queue.worktree'),
+      worktreeNote: () => officePrompt(prompts, 'queue.worktree'),
+      reuseNote: (base) => officePrompt(prompts, 'queue.reuse', { base }),
     });
 
     // Meetings seat their own workers round the meeting room's table and run them round by round.
@@ -257,21 +321,22 @@ export class Floor {
           return workers.officeDefault;
         },
         list: () => this.workers.list(),
-        seat: (deskId, by, prompt, provider, model, effort, meeting, owner) => this.workers.spawn(deskId, by, prompt, false, 'agent', provider, model, effort, meeting, owner),
+        seat: (deskId, by, prompt, provider, model, effort, meeting, owner, office) => this.workers.spawn(deskId, by, prompt, false, 'agent', provider, model, effort, meeting, owner, [], { office }),
         prompt: (id, text, by) => this.workers.prompt(id, text, by),
         write: (id, data, by) => this.workers.write(id, data, by),
         kill: (id) => this.workers.kill(id),
       },
-      this.project.branch ? new Worktrees(def.dir) : undefined,
+      // On a floor that isn't on GitHub, the office fetches as the identity it cloned with.
+      this.project.branch ? new Worktrees(def.dir, () => officeGitEnv(def, ctx.secrets && ((host) => ctx.secrets!.gitlabTokens(host)))) : undefined,
       {
         update: (state) => ctx.emit(this, { t: 'meeting', state }),
         toast: (text, level) => ctx.toast(this, text, level),
         hiringPaused: () => ctx.ledger.hiringPaused,
         postReview: (pr, file, owner) => {
-          const as = ctx.ghAs(owner);
+          const as = this.actingAs(owner);
           return typeof as === 'string' ? Promise.reject(new Error(as)) : this.github.review(pr, file, as);
         },
-        prompt: (id) => ctx.prompts.text(id),
+        prompt: (id) => prompts.text(id),
       },
     );
 
@@ -309,6 +374,8 @@ export class Floor {
     this.jukebox = new Jukebox(dataDir);
     this.whiteboard = new Whiteboard(dataDir);
     this.ready = this.workers.start();
+    // Until they're back, every worker reads as asleep: the queue waits rather than call its tasks stopped.
+    this.queue.hold(this.ready);
 
     void this.github.refresh();
     // A floor with people on it, or work under way, keeps its boards fresh; the others check in now and then.
@@ -394,7 +461,8 @@ export class Floor {
     return {
       id: this.id,
       name: this.def.name,
-      repo: this.def.repo,
+      repo: floorRepo(this.def),
+      ...(isOperationsFloor(this.def) ? { operations: true as const } : {}),
       dir: this.dir,
       branch: this.project.branch,
       palette: this.def.palette,

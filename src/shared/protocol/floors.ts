@@ -14,6 +14,8 @@ import type { MeetingState } from './meetings.js';
 import type { PeerInfo } from './presence.js';
 import type { QueueState } from './queue.js';
 import type { ServicesState } from './settings.js';
+import type { OutOfTokensState } from './usage.js';
+import type { WorkerAccessState } from './access.js';
 import type { JailState, WorkerInfo } from './workers.js';
 
 export interface ProjectInfo {
@@ -34,13 +36,13 @@ export interface FloorInfo {
   id: string;
   /** The repository's name, or the folder's when it isn't on GitHub. */
   name: string;
-  /** owner/name on GitHub. */
+  /** owner/name on GitHub; host/group/project for a project on a GitLab (shared/remotes.ts). */
   repo?: string;
   /** Its checkout on the office's machine. */
   dir: string;
   /** The branch that checkout is on ('HEAD' when detached); none when it isn't a git checkout. */
   branch?: string;
-  /** Which of FLOOR_PALETTES it's painted in. */
+  /** Which of FLOOR_PALETTES it's painted in (OPERATIONS_PALETTE on the Operations floor). */
   palette: number;
   /** Being cloned: on the elevator panel, but nobody can go there yet. */
   cloning?: boolean;
@@ -48,6 +50,10 @@ export interface FloorInfo {
   clone?: CloneProgress;
   /** The project the office was started in (`agent-office <dir>`): the office keeps its own data in its checkout. */
   local?: boolean;
+  /** The Operations floor: the office's own rather than a project's (shared/floors.ts). Always there, and last in the list. */
+  operations?: true;
+  /** On the Operations floor: it has a key manager that may answer key requests (server/key-manager.ts). */
+  staffed?: true;
   addedBy: string;
   addedAt: number;
   /**
@@ -83,9 +89,9 @@ export interface ProjectsDirState {
   at?: number;
 }
 
-/** A repository the office's `gh` login can clone, for the elevator's "add a project". */
+/** A repository the office's `gh` login can clone, or a project its GitLab identities are members of, for the elevator's "add a project". */
 export interface RepoChoice {
-  /** owner/name */
+  /** owner/name on GitHub; host/group/project on a GitLab. */
   name: string;
   description?: string;
   private: boolean;
@@ -124,6 +130,10 @@ export interface FloorView {
   cars: CarState[];
   /** Workers sent home and locked up in the dungeon, on a map that has one. */
   jail: JailState;
+  /** The workers whose plan is spent: daydreaming or on vacation until it starts over. */
+  outOfTokens: OutOfTokensState;
+  /** Whose the workers are, and who else may use each (☰ → 🤝 Sharing). */
+  workerAccess: WorkerAccessState;
 }
 
 export type FloorClientMsg =
@@ -142,7 +152,9 @@ export type FloorClientMsg =
   /** Take a floor off the building (admins only). Its checkout stays on disk; everyone on it rides to another floor. */
   | { t: 'floor.remove'; floor: string }
   /** Where new floors are cloned from now on (admins only); '' goes back to the default. */
-  | { t: 'floor.projectsDir'; dir: string };
+  | { t: 'floor.projectsDir'; dir: string }
+  /** Hire the key manager on the Operations floor you're on (admins only, and only while it has none). */
+  | { t: 'operations.staff' };
 
 export type PlanClientMsg =
   /** Hang a sign over a desk on your floor (a SIGN_COLORS color), or take it down with no text. */

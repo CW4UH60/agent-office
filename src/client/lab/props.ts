@@ -12,10 +12,16 @@
 
 import * as THREE from 'three';
 import { DESKS } from '../../shared/layout';
+import type { WorkerInfo, WorkerPause, WorkerStatus } from '../../shared/protocol';
+import type { WorkerPr } from '../../shared/status';
 import { buildCabinet } from '../features/cabinet/world';
 import { supercar } from '../features/cars/world';
 import { buildGong } from '../features/gong/world';
+import { SIGN_HEIGHT, tableText, teamSign } from '../features/team-tables';
 import { buildJukebox } from '../features/jukebox/world';
+import { pausedCard } from '../features/workers/paused';
+import { awayView } from '../shared/away';
+import { Worker } from '../world/character';
 import { buildKitchen } from '../world/kitchen';
 import { preloadModels } from '../world/models';
 import { DESK_BOOKS, FLOOR_PLANTS, buildDesk, coffeeTable, deskBooks, deskMug, loungeCouch, plant, pouf } from '../world/office';
@@ -74,6 +80,93 @@ const SHOW: Record<string, () => Shown> = {
     const object = new THREE.Group();
     const at = [0, 3.5, 5.3, 6.6];
     [loungeCouch(), coffeeTable(), pouf('#06d6a0'), pouf('#ffd166')].forEach((o, i) => object.add(o.translateX(at[i])));
+    return { object };
+  },
+  away: () => {
+    // Workers out of tokens: one daydreaming under its bubble, one on vacation under its task card.
+    const object = new THREE.Group();
+    const hour = 60 * 60_000;
+    const workers = (['daydream', 'vacation'] as const).map((away, i) => {
+      const w = new Worker(away === 'daydream' ? 'Nibble' : 'Pixel', away === 'daydream' ? '#ff8a5b' : '#4cc9f0');
+      w.setStatus('done', true);
+      if (i) w.setTask({ name: 'Claude Code · Fix login redirect', summary: 'Following the redirect through the session middleware.' });
+      w.setAway(awayView({ away, window: i ? 'Week' : '5h session', until: Date.now() + (i ? 70 : 2) * hour }));
+      object.add(w.root.translateX(i * 1.8));
+      return w;
+    });
+    return { object, update: (dt, t) => workers.forEach((w) => w.update(dt, t)) };
+  },
+  paused: () => {
+    // Workers that ended their turn but carry on by themselves: one watching something, one waiting on a
+    // job (nobody has looked yet), one that wakes later with a pull request open, and one with no task card.
+    const object = new THREE.Group();
+    const rows: [string, string, WorkerPause, boolean][] = [
+      ['Nibble', '#ff8a5b', { kind: 'watching', what: 'The staging deploy’s logs for errors', more: 1 }, false],
+      ['Pixel', '#4cc9f0', { kind: 'waiting', what: 'Wait for the merge request’s pipeline to finish' }, true],
+      ['Byte', '#b388ff', { kind: 'scheduled', what: 'Check the deploy', until: Date.now() + 25 * 60_000 }, false],
+      ['Mochi', '#06d6a0', { kind: 'waiting', what: 'Wait for the pipeline' }, false],
+    ];
+    const workers = rows.map(([name, color, pausedOn, unseen], i) => {
+      const w = new Worker(name, color);
+      w.setStatus('done', unseen);
+      w.setTask(pausedCard({ status: 'done', pausedOn } as WorkerInfo, i < 3 ? { name: 'Claude Code · Fix login redirect', summary: 'Opened a pull request with the fix and its test.' } : undefined));
+      if (i === 2) w.setPr({ number: 7, state: 'open' });
+      object.add(w.root.translateX(i * 2.4));
+      return w;
+    });
+    return { object, update: (dt, t) => workers.forEach((w) => w.update(dt, t)) };
+  },
+  tucked: () => {
+    // Workers at rest: one that's done and nobody has looked at yet, then three someone has, each with
+    // its card put away (no pull request, one open, one merged), one of those with you standing next
+    // to it, and one ready and one asleep with a card from earlier, put away too.
+    const object = new THREE.Group();
+    const open: WorkerPr = { number: 7, state: 'open' };
+    const merged: WorkerPr = { number: 18, state: 'merged' };
+    const rows: [string, string, WorkerStatus, WorkerPr | undefined][] = [
+      ['Nibble', '#ff8a5b', 'done', undefined],
+      ['Pixel', '#4cc9f0', 'done', undefined],
+      ['Byte', '#b388ff', 'done', open],
+      ['Mochi', '#06d6a0', 'done', merged],
+      ['Gizmo', '#ffd166', 'done', merged],
+      ['Bolt', '#ef476f', 'idle', merged],
+      ['Cosmo', '#8ecae6', 'offline', open],
+    ];
+    const workers = rows.map(([name, color, status, pr], i) => {
+      const w = new Worker(name, color);
+      w.held = i === 4;
+      w.setStatus(status, i === 0);
+      w.setTask({ name: 'Claude Code · Fix login redirect', summary: 'Opened a pull request with the fix and its test.' });
+      w.setPr(pr);
+      object.add(w.root.translateX(i * 2.4));
+      return w;
+    });
+    return { object, update: (dt, t) => workers.forEach((w) => w.update(dt, t)) };
+  },
+  leaving: () => {
+    // Workers sent home: one waving goodbye, one walking off (turn=<radians> turns them round, to see
+    // the backpack), and one marched off glum, as a map's send-home script has it.
+    const object = new THREE.Group();
+    const workers = ['👋 see you soon!', '😄 back tomorrow!', '📦 welp'].map((farewell, i) => {
+      const w = new Worker(['Nibble', 'Pixel', 'Byte'][i], ['#ff8a5b', '#4cc9f0', '#b388ff'][i]);
+      w.leave(farewell, i === 2);
+      w.walking = i > 0;
+      w.root.rotation.y = Number(q.get('turn') ?? 0);
+      object.add(w.root.translateX(i * 1.3));
+      return w;
+    });
+    return { object, update: (dt, t) => workers.forEach((w) => w.update(dt, t)) };
+  },
+  team_table: () => {
+    // A pod of four desks, as the office has the first one, with a team's sign over it (see features/team-tables).
+    const object = new THREE.Group();
+    const pod = DESKS.slice(0, 4);
+    const cx = pod.reduce((s, d) => s + d.x, 0) / pod.length;
+    const cz = pod.reduce((s, d) => s + d.z, 0) / pod.length;
+    pod.forEach((d, i) => object.add(buildDesk({ ...d, x: d.x - cx, z: d.z - cz }, i, toon('#e8a87c')).group));
+    const sign = teamSign({ color: '#ef476f', pattern: 'stripes' }, tableText({ name: 'Team Mochi' }, 'Fix Login Redirect'));
+    sign.position.y = SIGN_HEIGHT;
+    object.add(sign);
     return { object };
   },
   lambo: () => ({ object: supercar('lambo', '#ffd166').root }),

@@ -4,8 +4,11 @@
 import type { Route } from '../router.js';
 import { agentRoutes } from './agents.js';
 import { authRoutes } from './auth.js';
+import { accessRoutes } from './cf-access.js';
+import { accessSessionRoutes } from './access-session.js';
 import { fileRoutes } from './files.js';
 import { githubRoutes } from './github.js';
+import { machineKeyRoutes } from './machine-keys.js';
 import { pageRoutes } from './pages.js';
 import { searchRoutes } from './search.js';
 import { serviceRoutes } from './services.js';
@@ -19,6 +22,11 @@ export const routes: readonly Route[] = [
   authRoutes.claim,
   authRoutes.link,
   authRoutes.logout,
+  accessRoutes.visit,
+  accessRoutes.lobby,
+  accessSessionRoutes.state,
+  accessSessionRoutes.signedIn,
+  accessRoutes.denied,
   pageRoutes.health,
   pageRoutes.assets,
   pageRoutes.login,
@@ -27,6 +35,11 @@ export const routes: readonly Route[] = [
   pageRoutes.favicon,
   // Signed in.
   authRoutes.whoami,
+  accessRoutes.state,
+  accessRoutes.admin,
+  machineKeyRoutes.list,
+  machineKeyRoutes.change,
+  machineKeyRoutes.cloudflare,
   agentRoutes.models,
   fileRoutes.image,
   fileRoutes.whiteboardFile,

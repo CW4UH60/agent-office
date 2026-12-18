@@ -148,6 +148,15 @@ class RemotePty implements Pty {
   }
 }
 
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class PtyHost {
   private sock: net.Socket | null = null;
   private ptys = new Map<string, RemotePty>();
@@ -184,11 +193,7 @@ export class PtyHost {
       let found = await this.hello();
       if (found && found.version !== PTY_PROTOCOL) {
         // A host from an older build: its terminals go (workers resume their conversations).
-        await new Promise<void>((resolve) => {
-          found!.sock.once('close', () => resolve());
-          found!.sock.end(frame({ t: 'stop' }));
-          setTimeout(resolve, 5000);
-        });
+        await this.end(found.sock);
         found = undefined;
       }
       if (!found) {
@@ -200,15 +205,52 @@ export class PtyHost {
         }
       }
       if (!found) return false;
-      const { sock, sessions } = found;
-      this.sock = sock;
-      this.unclaimed = new Set(sessions);
-      readMessages(sock, (msg) => this.onMessage(msg as FromHost));
-      sock.on('close', () => this.onClose(sock));
+      this.adopt(found);
       return true;
     } catch {
       return false;
     }
+  }
+
+  private adopt({ sock, sessions }: { sock: net.Socket; sessions: string[] }) {
+    this.sock = sock;
+    this.unclaimed = new Set(sessions);
+    readMessages(sock, (msg) => this.onMessage(msg as FromHost));
+    sock.on('close', () => this.onClose(sock));
+  }
+
+  /** Has a host end its terminals and exit, and waits for it, though never for long. */
+  private end(sock: net.Socket): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, 5000);
+      sock.once('close', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      sock.end(frame({ t: 'stop' }));
+    });
+  }
+
+  /**
+   * Ends the host an office left running for this folder, if there is one, and resolves once every
+   * terminal it had is gone: one that doesn't go when asked is killed. Throws when the host won't go.
+   */
+  async stopLeft(): Promise<void> {
+    const found = await this.hello();
+    if (!found) return;
+    const pids: number[] = [];
+    if (found.version === PTY_PROTOCOL) {
+      this.adopt(found);
+      for (const had of await Promise.all(found.sessions.map((id) => this.attach(id)))) if (had) pids.push(had.pty.pid);
+    }
+    this.leaving = true;
+    await this.end(found.sock);
+    const running = () => pids.filter(alive);
+    for (let i = 0; running().length && i < 40; i++) await new Promise((r) => setTimeout(r, 100));
+    for (const pid of running()) process.kill(pid, 'SIGKILL');
+    const still = await this.hello();
+    still?.sock.destroy();
+    if (still) throw new Error(`the terminals running from ${this.dataDir} couldn't be stopped`);
   }
 
   /** A new terminal: in the host when there is one, else in-process. Throws if it can't start. */

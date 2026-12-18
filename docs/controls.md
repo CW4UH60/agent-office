@@ -35,6 +35,24 @@ You can also click a nearby desk to interact with it, or click a worker in the W
 
 On a phone, use the 2D view at `/lite` instead: a terminal there has a row of keys under it (**1** **2** **3**, the arrows, Enter, Tab, Esc, Ctrl+C) and a box to send a prompt. See [Features](features.md).
 
+## On a folding phone opened up, or a tablet
+
+A touch screen at least 600 px on its short side, with no mouse or trackpad, gets thumb controls. They're made for a folding phone opened up (an iPhone Fold-class inner screen, about 7.8″ and nearly square) held in both hands:
+
+| Control | Action |
+| --- | --- |
+| Left thumb, lower left | Put it down anywhere there and push: a stick comes up under it and you walk (W A S D). Push it to the rim to run (Shift) |
+| Right thumb, drag on the view | Look around (in third person, orbit) |
+| Tap the view | Use what's under the crosshair, like a click |
+| Pinch the view | Zoom the camera in or out (the mouse wheel; in third person) |
+| **Use** | E, held as long as your thumb is (hold it and let go to shoot the basketball) |
+| **⤒** | Space: jump, or hold and let go to throw a dart or an axe |
+| **💬** | T: chat |
+| **☰** | Tab: the menu |
+| **⋯** | Every other key: P C O R B X L N Q F K H V M, and the six emotes |
+
+Nothing you press sits down the middle of the screen, where it folds, or right at its left and right edges, where Safari's swipe back and forward start. Where the browser says where the fold is (the [Viewport Segments API](https://drafts.csswg.org/css-viewport/#segments)), the controls keep to its halves: opened like a book, the stick is on the left half and the buttons on the right; half-folded on a table like a laptop, the top half is the view and the bottom half is a game pad. The controls go while a window is open or you're typing, and come back when it closes. A phone held shut is too small for this: the 3D office offers it the 2D view instead.
+
 ## In a terminal
 
 The prompt edits the way it does in your own terminal (iTerm2's *Natural Text Editing*, or VS Code's), in Claude Code, Codex, OpenCode and a shell alike:

@@ -60,6 +60,24 @@ check_requirements() {
     warn "no Claude Code, OpenCode, Codex or DeepSeek Harness CLI found on your PATH. Workers need one of them, e.g."
     warn "  curl -fsSL https://claude.ai/install.sh | bash"
   fi
+  warn_global_npm
+}
+
+# Codex, OpenCode, Pi and others are installed with `npm install -g`, and update themselves the same
+# way. Where Node came from a system package, npm's global folder belongs to root, so those installs
+# and updates fail with EACCES. Say how to fix it; changing someone's npm settings is their call.
+warn_global_npm() {
+  local prefix dir
+  prefix="$(npm config get prefix 2>/dev/null)" || return 0
+  [ -n "$prefix" ] || return 0
+  dir="$prefix/lib/node_modules"
+  [ -d "$dir" ] || dir="$prefix/lib"
+  [ -d "$dir" ] || dir="$prefix"
+  [ -d "$dir" ] || return 0
+  [ -w "$dir" ] && return 0
+  warn "you can't write to npm's global folder ($dir), so agent CLIs installed with"
+  warn "${BOLD}npm install -g${RESET} (Codex, OpenCode, Pi) can't be installed or update themselves. To fix it:"
+  warn "  npm config set prefix ~/.local   # then make sure ~/.local/bin is on your PATH"
 }
 
 # The newest release's tag, from where github.com/<repo>/releases/latest redirects (no API rate limit).

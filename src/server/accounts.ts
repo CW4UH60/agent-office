@@ -20,6 +20,8 @@ export interface Account {
   createdAt: number;
   createdBy: string;
   lastSeenAt?: number;
+  /** Who they are to Cloudflare Access (see access-login.ts), lower case. Such an account may have no password (hash ''). */
+  email?: string;
 }
 
 interface Saved {
@@ -107,7 +109,53 @@ export class Accounts {
     const a = this.byName(name);
     const pw = password.slice(0, PASSWORD_MAX);
     const derived = await hash(pw, a ? Buffer.from(a.salt, 'hex') : randomBytes(16));
-    return a && timingSafeEqual(derived, Buffer.from(a.hash, 'hex')) ? a : undefined;
+    // An account made by Cloudflare Access has no password at all: nothing signs in as it here.
+    const want = a ? Buffer.from(a.hash, 'hex') : undefined;
+    return a && want?.length === derived.length && timingSafeEqual(derived, want) ? a : undefined;
+  }
+
+  /** Every account, as saved. */
+  all(): readonly Account[] {
+    this.sync();
+    return this.data.accounts;
+  }
+
+  byEmail(email: string | undefined): Account | undefined {
+    const e = email?.trim().toLowerCase();
+    if (!e) return undefined;
+    this.sync();
+    return this.data.accounts.find((a) => a.email === e);
+  }
+
+  /**
+   * An account for someone Cloudflare Access vouches for: no password, named after their email
+   * (ada@example.com is Ada, or Ada 2 when there's an Ada already).
+   */
+  createFor(email: string, role: AccountRole, by: string): Account {
+    this.sync();
+    const e = email.trim().toLowerCase();
+    const local = e.split('@')[0].replace(/[._+-]+/g, ' ');
+    const base = cleanName(local.replace(/\b\p{L}/gu, (c) => c.toUpperCase())).slice(0, NAME_MAX - 3) || 'Someone';
+    let name = base;
+    for (let n = 2; this.nameTaken(name); n++) name = `${base} ${n}`;
+    const account: Account = { id: randomBytes(8).toString('hex'), name, role: role === 'admin' ? 'admin' : 'member', hash: '', salt: '', createdAt: Date.now(), createdBy: by, email: e };
+    this.data.accounts.push(account);
+    this.save();
+    return account;
+  }
+
+  /** Links an account to an email (Cloudflare Access signs them in as it), or unlinks it with none. */
+  setEmail(id: string, email: string | undefined): Account | string {
+    const a = this.get(id);
+    if (!a) return 'There’s no such account';
+    const e = email?.trim().toLowerCase();
+    if (e && !/^[^\s@]+@[^\s@]+$/.test(e)) return 'That isn’t an email address';
+    const other = e ? this.byEmail(e) : undefined;
+    if (other && other.id !== id) return `${other.name} already has ${e}`;
+    if (e) a.email = e;
+    else delete a.email;
+    this.save();
+    return a;
   }
 
   invite(by: string, role: AccountRole, name?: string): AccountInvite | string {

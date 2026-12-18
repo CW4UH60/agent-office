@@ -1,4 +1,6 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { refusedOutbound } from './outbound.js';
+import { writeFileAtomic } from './atomic.js';
 import path from 'node:path';
 import type { NotifyState, WebhookKind, WorkerInfo, WorkerStatus } from '../shared/protocol.js';
 import { alertDetail } from '../shared/status.js';
@@ -176,8 +178,9 @@ export class Webhook {
         worker: w && { id: w.id, name: w.name, desk: w.deskId, status: w.status, task: w.task?.name, branch: w.worktree?.branch },
       };
     }
-    let error: string | undefined;
-    try {
+    // Never this machine's own addresses (see outbound.ts): a POST there reaches the workers' servers.
+    let error = await refusedOutbound(saved.url);
+    if (!error) try {
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -206,7 +209,7 @@ export class Webhook {
 
   private persist() {
     try {
-      writeFileSync(this.path, JSON.stringify(this.saved ?? {}, null, 2), { mode: 0o600 });
+      writeFileAtomic(this.path, JSON.stringify(this.saved ?? {}, null, 2));
     } catch {
       // disk issues shouldn't take the office down
     }

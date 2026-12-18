@@ -1,13 +1,18 @@
 // workers.json: every worker as the office last saw it, to pick them all back up after a restart.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync } from 'node:fs';
+import { writeFileAtomic } from '../atomic.js';
+import path from 'node:path';
 import type { AgentProvider, WorkerInfo, WorkerStatus, WorkerTask } from '../../shared/protocol.js';
 import { DESK_BY_ID } from '../../shared/layout.js';
+import { MAX_CHAIN } from '../../shared/ranks.js';
 import { isAgentProvider, savedEffort, savedModel } from '../../shared/providers.js';
+import { isWorkerRole } from '../../shared/roles.js';
 import { providerAdapter } from '../providers/index.js';
 import { reportedUsage } from '../reported-usage.js';
 import { restoreTracker, trackerUsage } from '../usage.js';
 import { workedMs } from './clock.js';
 import { midTurn } from './lifecycle.js';
+import { savedPause } from './pause.js';
 import type { Worker } from './types.js';
 import { COLORS, newWorker } from './worker.js';
 import { validRepos } from './worktree.js';
@@ -24,17 +29,21 @@ export function saveWorkers(file: string, workers: Iterable<Worker>, stopping: b
     provider: info.provider,
     model: info.model,
     effort: info.effort,
+    role: info.role,
     deskId: info.deskId,
     name: info.name,
     color: info.color,
     createdBy: info.createdBy,
     createdAt: info.createdAt,
+    chain: info.chain,
+    byPerson: info.byPerson,
     prompt: info.prompt,
     worktree: info.worktree,
     repos: info.repos,
     title: info.title,
     sessionId: info.sessionId,
     activity: info.activity,
+    pausedOn: info.pausedOn,
     task: info.task,
     pr: info.pr,
     pastPrs: info.pastPrs,
@@ -49,8 +58,10 @@ export function saveWorkers(file: string, workers: Iterable<Worker>, stopping: b
     // In the middle of something: if its terminal doesn't make it through a restart, it carries on after.
     midTurn: !stopping && (!!interrupted || midTurn({ info, bootBlocked })),
   }));
+  // Written beside it and moved over: a full disk or a kill halfway leaves the last good file, not
+  // half of one (which the next start would read as "no workers" and clean up after).
   try {
-    writeFileSync(file, JSON.stringify(saved, null, 2), { mode: 0o600 });
+    writeFileAtomic(file, JSON.stringify(saved, null, 2));
   } catch {
     // disk issues shouldn't take the office down
   }
@@ -59,10 +70,24 @@ export function saveWorkers(file: string, workers: Iterable<Worker>, stopping: b
 /** Takes back the workers saved in `file` into `workers`, each at its desk (while it is free), all of them offline. */
 export function restoreWorkers(file: string, workers: Map<string, Worker>, defaultProvider: AgentProvider, deskOccupied: (deskId: string) => boolean) {
   if (!existsSync(file)) return;
+  let saved: (Partial<WorkerInfo> & { owner?: unknown; tracker?: unknown; hookToken?: unknown; pty?: any; midTurn?: unknown } & Record<string, unknown>)[];
   try {
-    const saved = JSON.parse(readFileSync(file, 'utf8')) as (Partial<WorkerInfo> & { owner?: unknown; tracker?: unknown; hookToken?: unknown; pty?: any; midTurn?: unknown } & Record<string, unknown>)[];
-    for (const s of saved) {
-      if (!s.id || !s.deskId || !DESK_BY_ID.has(s.deskId) || deskOccupied(s.deskId)) continue;
+    saved = JSON.parse(readFileSync(file, 'utf8'));
+    if (!Array.isArray(saved)) throw new Error('not a list of workers');
+  } catch (err) {
+    // Starting fresh, but the file is kept to look at: the next save writes over workers.json.
+    console.error(`agent-office: couldn't read ${file} (${(err as Error).message}), so no workers come back. It's kept as ${path.basename(file)}.corrupt.`);
+    try {
+      copyFileSync(file, `${file}.corrupt`);
+    } catch {
+      // nothing more to do about it
+    }
+    return;
+  }
+  for (const s of saved) {
+    // One entry that's wrong is skipped, not the end of everyone after it.
+    try {
+      if (!s?.id || !s.deskId || !DESK_BY_ID.has(s.deskId) || deskOccupied(s.deskId)) continue;
       const tracker = restoreTracker(s.tracker);
       const provider = s.kind === 'shell'
         ? undefined
@@ -78,6 +103,7 @@ export function restoreWorkers(file: string, workers: Map<string, Worker>, defau
         provider,
         model: savedModel(provider, s.model),
         effort: savedEffort(provider, s.effort),
+        role: s.kind !== 'shell' && isWorkerRole(s.role) ? s.role : undefined,
         deskId: s.deskId,
         name: s.name ?? 'Worker',
         color: s.color ?? COLORS[0],
@@ -85,12 +111,15 @@ export function restoreWorkers(file: string, workers: Map<string, Worker>, defau
         acked: true,
         createdBy: s.createdBy ?? '?',
         createdAt: s.createdAt ?? Date.now(),
+        chain: Array.isArray(s.chain) && s.chain.length && s.chain.every((x: unknown) => typeof x === 'string') ? s.chain.slice(0, MAX_CHAIN) : undefined,
+        byPerson: s.byPerson === true ? true : undefined,
         prompt: s.prompt,
         worktree: s.worktree,
         repos: s.worktree ? validRepos(s.repos) : undefined,
         title: s.title,
         sessionId: s.sessionId,
         activity: s.activity,
+        pausedOn: savedPause(s.pausedOn),
         task: validTask(s.task),
         pr: s.pr && typeof s.pr.number === 'number' && typeof s.pr.url === 'string' ? { number: s.pr.number, url: s.pr.url } : undefined,
         pastPrs: Array.isArray(s.pastPrs) && s.pastPrs.every((n: unknown) => typeof n === 'number') && s.pastPrs.length ? s.pastPrs : undefined,
@@ -115,9 +144,9 @@ export function restoreWorkers(file: string, workers: Map<string, Worker>, defau
       w.interrupted = typeof s.midTurn === 'boolean' ? s.midTurn : s.pty?.status === 'working' || s.pty?.status === 'needs_input';
       if (info.prompt) w.prompts = [info.prompt.replace(/\s+/g, ' ').trim()];
       workers.set(info.id, w);
+    } catch (err) {
+      console.error(`agent-office: skipping a worker in ${file} that couldn't be read: ${(err as Error).message}`);
     }
-  } catch {
-    // corrupt state file: start fresh
   }
 }
 

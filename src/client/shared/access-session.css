@@ -1,0 +1,7 @@
+/* The banner saying this browser's Cloudflare sign-in is running out, or has (access-session.ts). */
+.access-banner { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 1000; display: flex; align-items: center; gap: 6px; max-width: calc(100vw - 24px); background: var(--warn, #f5b84a); color: var(--ink, #1d2230); font-weight: 800; padding: 6px 8px 6px 14px; border-radius: 12px; border: 3px solid var(--ink, #1d2230); box-shadow: 0 4px 14px #0005; }
+.access-banner.hidden { display: none; }
+.access-banner-signin { font: inherit; white-space: nowrap; flex: none; cursor: pointer; padding: 4px 12px; border-radius: 8px; border: 2px solid var(--ink, #1d2230); background: #fff; color: var(--ink, #1d2230); }
+.access-banner-signin:hover { filter: brightness(0.95); }
+/* Once it has run out, the banner says why the office is out of reach: no "Reconnecting…" as well. */
+.access-expired .conn { display: none; }

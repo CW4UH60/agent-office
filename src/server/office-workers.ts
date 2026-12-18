@@ -2,11 +2,14 @@
 // server (bin/office-workers.js) get from the /office/workers endpoint on the loopback hook port, and
 // how their requests are read. The endpoint itself is in server.ts, next to the board agents' queue.
 
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { AgentEffort, AgentProvider, GhPull, QueueTask, WorkerInfo, WorkerStatus, WorktreeCleanup } from '../shared/protocol.js';
 import { isAgentEffort, isAgentProvider } from '../shared/protocol.js';
 import { DESK_BY_ID, STATION_AGENT } from '../shared/layout.js';
+import { PEOPLE_HIRE_KEYS } from './workers/hiring.js';
+import { KEY_MANAGER, ROLE_CHOICES, isRoleChoice, isWorkerRole, type WorkerRole } from '../shared/roles.js';
+import { type Spot, spotLine } from '../shared/ranks.js';
 import { workerPr } from '../shared/status.js';
 import { landedWork, notLeaving } from './leave-on-merge.js';
 
@@ -17,6 +20,8 @@ export interface WorkerRow {
   kind: 'agent' | 'shell';
   provider?: AgentProvider;
   model?: string;
+  /** The job it was hired for (frontend, qa, pm…). None: a generalist. */
+  role?: WorkerRole;
   desk: string;
   status: WorkerStatus;
   /** The board it stands by, for a board agent ("PR agent"). */
@@ -31,6 +36,14 @@ export interface WorkerRow {
   activity?: string;
   hiredBy: string;
   hiredAt: string;
+  /** Its place in its team, for a worker another worker hired or one that hired others (see shared/ranks.ts): "Manager of Team Mochi · supervising Pixel". */
+  team?: string;
+  /** The worker it answers to. */
+  boss?: string;
+  /** What it's called for the levels of workers under it: Supervisor, Manager, Director, Chief. */
+  rank?: string;
+  /** The workers under it, at any level, that are still in the middle of something. */
+  supervising?: string[];
   /** People with its terminal open. */
   viewers?: string[];
   /** `deleted`: its folder was deleted outside the office, so it can't start until someone rebuilds it at its desk. */
@@ -51,6 +64,8 @@ export interface PullsView {
   tasks: QueueTask[];
   /** Another floor's pull requests, for a worker across repositories. */
   pullsOf?: (floor: string) => GhPull[] | undefined;
+  /** The floor's words, on a GitLab floor: its "PR agent" is the "MR agent" (see shared/forge-words.ts). */
+  words?: (text: string) => string;
 }
 
 /** How long a task or activity line gets. */
@@ -61,7 +76,7 @@ const clip = (s: string | undefined): string | undefined => {
   return t ? (t.length > LINE ? `${t.slice(0, LINE - 1)}…` : t) : undefined;
 };
 
-export function workerRow(w: WorkerInfo, view: PullsView, me?: string): WorkerRow {
+export function workerRow(w: WorkerInfo, view: PullsView, me?: string, spot?: Spot): WorkerRow {
   const seat = DESK_BY_ID.get(w.deskId);
   const pr = workerPr(w, view.pulls, view.tasks);
   const pull = pr && view.pulls.find((p) => p.number === pr.number);
@@ -69,21 +84,27 @@ export function workerRow(w: WorkerInfo, view: PullsView, me?: string): WorkerRo
   const staying = landed ? notLeaving(w) : undefined;
   const task = clip(w.task ? `${w.task.name}: ${w.task.summary}` : w.prompt);
   const activity = clip(w.activity);
+  const words = (seat?.station && view.words) || ((text: string) => text);
   return {
     id: w.id,
     name: w.name,
     kind: w.kind,
     ...(w.provider ? { provider: w.provider } : {}),
     ...(w.model ? { model: w.model } : {}),
-    desk: seat?.label ?? w.deskId,
+    ...(w.role ? { role: w.role } : {}),
+    desk: seat ? words(seat.label) : w.deskId,
     status: w.status,
-    ...(seat?.station ? { board: STATION_AGENT[seat.station].name } : {}),
+    ...(seat?.station ? { board: words(STATION_AGENT[seat.station].name) } : {}),
     ...(w.meeting ? { meeting: true as const } : {}),
     ...(w.id === me ? { you: true as const } : {}),
     ...(task ? { task } : {}),
     ...(activity ? { activity } : {}),
     hiredBy: w.createdBy,
     hiredAt: new Date(w.createdAt).toISOString(),
+    ...(spot ? { team: spotLine(spot) } : {}),
+    ...(spot?.boss ? { boss: spot.boss.name } : {}),
+    ...(spot?.rank ? { rank: spot.rank } : {}),
+    ...(spot?.supervising.length ? { supervising: spot.supervising } : {}),
     ...(w.viewers.length ? { viewers: [...w.viewers] } : {}),
     ...(w.worktree ? { worktree: { path: w.worktree.path, branch: w.worktree.branch, ...(w.lost ? { deleted: true as const } : {}) } } : {}),
     ...(w.repos?.length ? { repos: w.repos.map((r) => ({ name: r.name, branch: r.branch, ...(r.pr ? { pr: r.pr.number } : {}) })) } : {}),
@@ -136,6 +157,8 @@ export interface HireRequest {
   provider?: AgentProvider;
   model?: string;
   effort?: AgentEffort;
+  /** The job it's hired for; 'auto' has the office's model pick the one the prompt calls for (see hiredRole). */
+  role?: WorkerRole | 'auto';
   /** Its own git worktree; undefined leaves it to the office (yes, in a git checkout). */
   worktree?: boolean;
   desk?: string;
@@ -150,6 +173,10 @@ export function readHireRequest(body: unknown, providers: AgentProvider[]): Hire
   if (b.provider !== undefined && (!isAgentProvider(b.provider) || !providers.includes(b.provider))) return `provider is one of ${providers.join(', ')}`;
   if (b.model !== undefined && (typeof b.model !== 'string' || !b.model.trim() || b.model.length > 200)) return 'model is a model name';
   if (b.effort !== undefined && !isAgentEffort(b.effort)) return 'effort is one of low, medium, high, xhigh, max';
+  // Workers and dispatches ask with this, never a person (cantHire refuses it too, however the role was come to).
+  if (b.role === KEY_MANAGER) return PEOPLE_HIRE_KEYS;
+  if (b.role !== undefined && !isRoleChoice(b.role)) return `role is one of ${ROLE_CHOICES.join(', ')}`;
+  const role = b.role === 'auto' || isWorkerRole(b.role) ? b.role : undefined;
   if (b.worktree !== undefined && typeof b.worktree !== 'boolean') return 'worktree is true or false';
   // Board kiosks and the meeting table seat their own: see station.prompt and meetings.ts.
   const seat = typeof b.desk === 'string' ? DESK_BY_ID.get(b.desk) : undefined;
@@ -160,10 +187,16 @@ export function readHireRequest(body: unknown, providers: AgentProvider[]): Hire
     ...(b.provider !== undefined ? { provider: b.provider as AgentProvider } : {}),
     ...(typeof b.model === 'string' ? { model: b.model.trim() } : {}),
     ...(b.effort !== undefined ? { effort: b.effort as AgentEffort } : {}),
+    ...(role ? { role } : {}),
     ...(typeof b.worktree === 'boolean' ? { worktree: b.worktree } : {}),
     ...(typeof b.desk === 'string' ? { desk: b.desk } : {}),
     ...(b.issue !== undefined ? { issue: b.issue as number } : {}),
   };
+}
+
+/** The job a hire request comes to: the one it names, or for 'auto' the one `match` (the office's model) reads off its prompt. */
+export async function hiredRole(ask: HireRequest, match: (task: string) => Promise<{ role?: WorkerRole }>): Promise<WorkerRole | undefined> {
+  return ask.role === 'auto' ? (await match(ask.prompt)).role : ask.role;
 }
 
 /**
@@ -183,7 +216,8 @@ export function readPrRequest(body: unknown): PrRequest | string {
   const who = typeof b.worker === 'string' ? { worker: b.worker.trim() } : {};
   if (b.unlink === true) return b.pr === undefined ? who : 'Give pr or unlink: true, not both';
   const text = typeof b.pr === 'string' ? b.pr.trim() : '';
-  const url = /^https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/i.exec(text);
+  // A pull request on GitHub, or a merge request on a GitLab (whose project is host/group/project).
+  const url = /^https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/i.exec(text) ?? /^https?:\/\/([\w.-]+(?::\d+)?\/(?:[\w.-]+\/)+[\w.-]+)\/-\/merge_requests\/(\d+)(?:[/?#].*)?$/i.exec(text);
   const n = typeof b.pr === 'number' ? b.pr : url ? Number(url[2]) : /^#?\d+$/.test(text) ? Number(text.replace('#', '')) : NaN;
   if (!Number.isSafeInteger(n) || n < 1) return "Say which pull request: pr, its number or its URL (or unlink: true to take the worker's off)";
   return { ...who, pr: n, ...(url ? { repo: url[1] } : {}) };
@@ -199,25 +233,36 @@ const MCP_ENV = ['AGENT_OFFICE_HOOK_URL', 'AGENT_OFFICE_WORKER_ID', 'AGENT_OFFIC
 export const MCP_READ_ONLY = [`mcp__${MCP_NAME}__list_workers`];
 
 /**
- * Writes Claude Code's --mcp-config file for the MCP server (bin/office-workers.js `mcp`, run by the
- * office's own node) and returns its path. The same for every worker: each one's identity is in its
- * environment, which Claude Code hands its MCP servers.
+ * The office's MCP servers, by name, with the script each runs: bin/office-workers.js, and the others
+ * that ship beside it.
+ */
+function mcpServers(script: string): [name: string, script: string][] {
+  const keys = path.join(path.dirname(script), 'office-keys.js');
+  return [[MCP_NAME, script], ...(existsSync(keys) ? [['office-keys', keys] as [string, string]] : [])];
+}
+
+/**
+ * Writes Claude Code's --mcp-config file for the MCP servers (bin/office-workers.js `mcp` and the
+ * like, run by the office's own node) and returns its path. The same for every worker: each one's
+ * identity is in its environment, which Claude Code hands its MCP servers.
  */
 export function writeClaudeMcpConfig(dataDir: string, script: string): string {
   const file = path.join(dataDir, 'agent-office-mcp.json');
-  const config = { mcpServers: { [MCP_NAME]: { type: 'stdio', command: process.execPath, args: [script, 'mcp'] } } };
+  const config = { mcpServers: Object.fromEntries(mcpServers(script).map(([name, s]) => [name, { type: 'stdio', command: process.execPath, args: [s, 'mcp'] }])) };
   writeFileSync(file, JSON.stringify(config, null, 2), { mode: 0o600 });
   return file;
 }
 
-/** Codex's -c overrides for the MCP server, with the office's variables passed on to it. */
+/** Codex's -c overrides for the MCP servers, with the office's variables passed on to them. */
 export function codexMcpArgs(script: string): string[] {
-  // TOML basic strings and arrays read JSON's.
-  const key = `mcp_servers.${MCP_NAME}`;
-  return ['-c', `${key}.command=${JSON.stringify(process.execPath)}`, '-c', `${key}.args=${JSON.stringify([script, 'mcp'])}`, '-c', `${key}.env_vars=${JSON.stringify(MCP_ENV)}`];
+  return mcpServers(script).flatMap(([name, s]) => {
+    // TOML basic strings and arrays read JSON's.
+    const key = `mcp_servers.${name}`;
+    return ['-c', `${key}.command=${JSON.stringify(process.execPath)}`, '-c', `${key}.args=${JSON.stringify([s, 'mcp'])}`, '-c', `${key}.env_vars=${JSON.stringify(MCP_ENV)}`];
+  });
 }
 
-/** OpenCode's `mcp` config entry for the MCP server; OpenCode hands it its environment. */
+/** OpenCode's `mcp` config entries for the MCP servers; OpenCode hands them its environment. */
 export function openCodeMcp(script: string): Record<string, unknown> {
-  return { [MCP_NAME]: { type: 'local', command: [process.execPath, script, 'mcp'], enabled: true } };
+  return Object.fromEntries(mcpServers(script).map(([name, s]) => [name, { type: 'local', command: [process.execPath, s, 'mcp'], enabled: true }]));
 }

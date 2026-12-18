@@ -62,7 +62,7 @@ test('a worker\'s own model and effort go on Codex\'s command line, in place of 
 
 test('a Codex worker starts, and resumes, on the model and effort picked for it', () => {
   const launch = (info: { model?: string; effort?: string }, more: { prompt?: string; resumeSessionId?: string } = {}) =>
-    codex.launch({ h: { info, state: codex.createState!() } as never, args: ['--yolo'], setup: { hook: '/data/hook.cjs' }, ...more }).args;
+    codex.launch({ h: { info, state: codex.createState!() } as never, cwd: '/work', args: ['--yolo'], setup: { hook: '/data/hook.cjs' }, ...more }).args;
   const fresh = launch({ model: 'gpt-5.5', effort: 'high' }, { prompt: 'fix it' });
   assert.deepEqual(fresh.slice(0, 5), ['--yolo', '--model', 'gpt-5.5', '-c', 'model_reasoning_effort="high"']);
   assert.deepEqual(fresh.slice(-2), ['--', 'fix it']);

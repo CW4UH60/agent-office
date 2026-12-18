@@ -8,12 +8,17 @@ import type { Ctx } from '../../core/context';
 import type { CoreState } from '../../core/ctx';
 import { builtFloors } from '../../core/floors';
 import type { Parts } from '../../core/parts';
+import { wantsKeyManager } from '../../shared/hiring';
 import { waitingInOrder, waitingLabel } from '../../nextup';
 import { saveSettings, store } from '../../state';
 import { openAccounts } from '../../ui/accounts';
+import { openSharing } from '../../ui/sharing';
+import { mayUseSecrets, openSecrets } from '../../ui/secrets';
+import { openKeys } from '../../ui/keys';
 import { openBoard } from '../../ui/boards';
 import { openCharacter } from '../../ui/character';
 import { $ } from '../../ui/dom';
+import { forgeText } from '../../ui/forge';
 import { toggleFloorMenu } from '../../ui/floormenu';
 import { openHelp } from '../../ui/hud';
 import { mountHud } from '../../ui/menu';
@@ -50,7 +55,7 @@ export function installHud(ctx: Ctx, core: CoreState, parts: HudParts) {
   const hud = mountHud(
     [
       { id: 'issues', icon: '📌', label: 'Issues', section: 'Open', count: () => store.issues.items.filter((i) => i.state === 'OPEN').length, run: () => openBoard('issues', net, actions.boardActions()) },
-      { id: 'pulls', icon: '🔀', label: 'Pull requests', section: 'Open', count: () => store.pulls.items.filter((p) => p.state === 'OPEN').length, run: () => openBoard('pulls', net, actions.boardActions()) },
+      { id: 'pulls', icon: '🔀', label: () => forgeText('Pull requests'), section: 'Open', count: () => store.pulls.items.filter((p) => p.state === 'OPEN').length, run: () => openBoard('pulls', net, actions.boardActions()) },
       { id: 'queue', icon: '📋', label: 'Task queue', section: 'Open', count: () => store.queue.tasks.filter((t) => t.status !== 'done').length, title: () => 'Issues and tasks waiting for a worker', run: waiting.showQueue },
       { id: 'services', icon: '🌐', label: 'Services', section: 'Open', count: () => store.services.items.length, title: () => 'Web servers the workers are running', run: () => openServices() },
       { id: 'whiteboard', icon: '📝', label: 'Whiteboard', section: 'Open', title: () => 'Draw together, live', run: () => openWhiteboard(net) },
@@ -90,7 +95,10 @@ export function installHud(ctx: Ctx, core: CoreState, parts: HudParts) {
       { id: 'decor', icon: '🖼️', label: () => (hanging.hanger.active ? 'Stop hanging the picture' : 'Hang a picture'), section: 'Together', key: 'F', shown: () => inOffice(), on: () => hanging.hanger.active, status: () => hanging.hanger.active, run: () => (hanging.hanger.active ? hanging.hanger.cancel() : hanging.startHanging()) },
       { id: 'team', icon: '👥', label: 'Invite teammates', section: 'Together', shown: () => store.invites, run: () => openTeam(net) },
       { id: 'accounts', icon: '🔑', label: 'Accounts', section: 'Together', shown: () => store.me.admin, title: () => 'Invite people, see who has an account, revoke them', run: () => openAccounts(net) },
-      { id: 'signins', icon: '🔐', label: 'Your sign-ins', section: 'Together', shown: () => !!store.me.account, tone: () => (needsSigningIn() ? 'danger' : undefined), status: needsSigningIn, chip: () => 'Sign in to Claude', title: () => 'The Claude plan and GitHub account your workers run on: your own', run: () => openSignIns(net) },
+      { id: 'secrets', icon: '🗝️', label: 'Secrets', section: 'Together', shown: () => mayUseSecrets(store.me), title: () => (store.me.admin ? 'Tokens and keys the office keeps, and which workers get them' : 'Tokens and keys of your own, for your own workers'), run: () => openSecrets(net) },
+      { id: 'keys', icon: '🗝️', label: 'Keys', section: 'Together', shown: () => store.me.admin, title: () => 'Short-lived keys the office makes for workers that ask: who may have which, and the ones out now', run: () => openKeys(net) },
+      { id: 'signins', icon: '🔐', label: 'Your sign-ins', section: 'Together', shown: () => !!store.me.account, tone: () => (needsSigningIn() ? 'danger' : undefined), status: needsSigningIn, chip: () => 'Sign in to Claude', title: () => 'The Claude plan, ChatGPT / Codex account and GitHub account your workers run on: your own', run: () => openSignIns(net) },
+      { id: 'sharing', icon: '🤝', label: 'Sharing', section: 'Together', shown: () => !!store.me.account, title: () => 'Who else may use your workers, and how many tokens they may spend there', run: () => openSharing(net) },
       { id: 'settings', icon: '⚙️', label: 'Settings', section: 'Office', run: showSettings },
       { id: 'help', icon: '❓', label: 'Controls', section: 'Office', key: 'H', run: openHelp },
       { id: 'lite', icon: '📱', label: '2D view', section: 'Office', title: () => 'The workers, their terminals and the boards without the 3D: for a phone or a slow computer', run: () => location.assign('/lite') },
@@ -106,6 +114,19 @@ export function installHud(ctx: Ctx, core: CoreState, parts: HudParts) {
         tone: () => (store.upgrade.latest && store.upgrade.phase !== 'building' ? 'primary' : undefined),
         title: () => (store.upgrade.latest ? `New version: ${store.upgrade.latest.subject}` : 'Upgrade the office'),
         run: () => openUpgrade(net),
+      },
+      // Up on the top bar for an admin on the Operations floor until someone has hired its key manager.
+      {
+        id: 'key-manager',
+        icon: '🔐',
+        label: 'Hire the key manager',
+        section: 'Open',
+        shown: wantsKeyManager,
+        status: wantsKeyManager,
+        chip: () => 'Hire the key manager',
+        tone: () => 'primary',
+        title: () => 'It decides on the keys other agents ask the office for. It sits down at a free desk right away',
+        run: () => void net.send({ t: 'operations.staff' }),
       },
       // Up on the top bar while workers wait on someone (N does the same), next to the Workers button.
       {
@@ -173,7 +194,7 @@ export function installHud(ctx: Ctx, core: CoreState, parts: HudParts) {
 
   async function signOut() {
     await fetch('/api/logout', { method: 'POST' }).catch(() => {});
-    location.href = '/login';
+    location.href = '/login?out=1';
   }
 
   function editProfile() {

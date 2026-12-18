@@ -3,6 +3,8 @@
 import { officePrompt } from '../prompts.js';
 import { providerAdapter } from '../providers/index.js';
 import { TaskNamer, fallbackTask } from '../tasks.js';
+import { RoleMatcher } from '../role-match.js';
+import { roleList } from '../../shared/roles.js';
 import type { Worker, WorkerContext } from './types.js';
 
 /** How many of a worker's latest prompts and tool calls the task namer sees. */
@@ -21,6 +23,8 @@ export const CARRY_ON_PROMPT = 'continue — the office restarted and interrupte
 
 export class WorkerTasks {
   private namer: TaskNamer;
+  /** Which job a task calls for, asked of the same small model (see role-match.ts). */
+  readonly matcher: RoleMatcher;
 
   /** `claude` is the Claude Code the namer runs, when there is one. */
   constructor(
@@ -28,6 +32,7 @@ export class WorkerTasks {
     claude: string | null,
     env: Record<string, string>,
   ) {
+    this.matcher = new RoleMatcher(claude, env, () => officePrompt(ctx.prompts, 'queue.match', { roles: roleList() }));
     this.namer = new TaskNamer(claude, env, () => officePrompt(ctx.prompts, 'office.namer'), (id, task, named) => {
       const w = ctx.workers.get(id);
       if (!w || w.taskEpoch !== named.epoch) return;

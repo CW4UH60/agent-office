@@ -1,5 +1,6 @@
 // Every message a browser can send, by type, and the features that keep something per person on a
 // floor. A new feature adds its handler file and a line here.
+import { accessHandlers, accessPiece } from './access.js';
 import type { ClientMsg } from '../../../shared/protocol.js';
 import { accountsHandlers } from './accounts.js';
 import { ballHandlers, ballHooks, ballView } from './ball.js';
@@ -10,16 +11,19 @@ import { decorHandlers, decorView } from './decor.js';
 import { dogHandlers, dogView } from './dog.js';
 import { floorHandlers, projectView } from './floors.js';
 import { githubHandlers, issuesView, pullsView } from './github.js';
+import { handoffsHandlers } from './handoffs.js';
 import { jukeboxHandlers, jukeboxView } from './jukebox.js';
+import { keysHandlers } from './keys.js';
 import { meetingHandlers, meetingView } from './meetings.js';
 import { planHandlers, planView } from './plan.js';
 import { presenceHandlers } from './presence.js';
 import { queueHandlers, queueView } from './queue.js';
 import { rooftopHandlers } from './rooftop.js';
+import { secretsHandlers } from './secrets.js';
 import { servicesView, settingsHandlers } from './settings.js';
 import { signinsHandlers } from './signins.js';
 import { teamHandlers } from './team.js';
-import { usageHandlers } from './usage.js';
+import { outOfTokensView, usageHandlers } from './usage.js';
 import { whiteboardHandlers, whiteboardHooks, whiteboardView } from './whiteboard.js';
 import { jailView, workerHandlers, workerHooks, workersView } from './workers.js';
 import type { FeatureHooks, HandlerMap, ViewPieces } from './types.js';
@@ -35,12 +39,16 @@ export const handlers: HandlerMap<ClientMsg> = {
   ...dogHandlers,
   ...floorHandlers,
   ...githubHandlers,
+  ...accessHandlers,
+  ...handoffsHandlers,
   ...jukeboxHandlers,
+  ...keysHandlers,
   ...meetingHandlers,
   ...planHandlers,
   ...presenceHandlers,
   ...queueHandlers,
   ...rooftopHandlers,
+  ...secretsHandlers,
   ...settingsHandlers,
   ...signinsHandlers,
   ...teamHandlers,
@@ -73,4 +81,6 @@ export const views: ViewPieces = {
   whiteboard: whiteboardView,
   meeting: meetingView,
   cabinet: cabinetView,
+  outOfTokens: outOfTokensView,
+  workerAccess: accessPiece,
 };

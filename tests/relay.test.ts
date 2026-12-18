@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { relayRequest, tunneledPort, tunneledService } from '../src/server/relay.js';
 import type { ServiceInfo } from '../src/shared/protocol.js';
@@ -83,6 +84,23 @@ test('from the tailnet, the worker\'s server gets a localhost Host and no office
     // Through an SSH tunnel it already is one, and stays as it was.
     await get(`127.0.0.1:${port}`);
     assert.equal(seen.host, `127.0.0.1:${port}`);
+  } finally {
+    office.close();
+    upstream.close();
+  }
+});
+
+test("an answer Node won't write back out is a 502, not the end of the office", async () => {
+  // Node's client reads a status of 099; its server refuses to send one (writeHead throws).
+  const upstream = net.createServer((sock) => sock.once('data', () => sock.end('HTTP/1.1 099 Odd\r\ncontent-length: 2\r\n\r\nhi')));
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const svc = { port: (upstream.address() as AddressInfo).port, host: '127.0.0.1', command: 'odd <server>' } as ServiceInfo;
+  const office = http.createServer((r, res) => relayRequest(r, res, svc));
+  await new Promise<void>((resolve) => office.listen(0, '127.0.0.1', resolve));
+  try {
+    const res = await fetch(`http://127.0.0.1:${(office.address() as AddressInfo).port}/x`);
+    assert.equal(res.status, 502);
+    assert.match(await res.text(), /isn't valid HTTP/);
   } finally {
     office.close();
     upstream.close();

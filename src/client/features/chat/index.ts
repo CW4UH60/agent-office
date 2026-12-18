@@ -1,7 +1,7 @@
 /** The chat: T or Enter to type in it, Enter sends, Esc lets go; what's said shows in the chat log. */
 import type { Ctx } from '../../core/context';
 import { store } from '../../state';
-import { $ } from '../../ui/dom';
+import { $, toast } from '../../ui/dom';
 import { renderChat } from '../../ui/chat';
 
 /** Registers T and Enter, and what follows the chat (store 'chat'). */
@@ -17,12 +17,14 @@ export function installChat(ctx: Ctx) {
   });
   const chatInput = $('chat-input') as HTMLInputElement;
   chatInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
+    // Enter that picks an IME candidate isn't Enter to send.
+    if (e.key === 'Enter' && !e.isComposing) {
       const text = chatInput.value.trim();
-      if (text) ctx.net.send({ t: 'chat', text });
+      e.preventDefault();
+      // Not sent (the office is out of reach): the line stays in the box to send again.
+      if (text && !ctx.net.send({ t: 'chat', text })) return void toast('Not connected: your message is still here to send again', 'warn');
       chatInput.value = '';
       chatInput.blur();
-      e.preventDefault();
     } else if (e.key === 'Escape') chatInput.blur();
     e.stopPropagation();
   });

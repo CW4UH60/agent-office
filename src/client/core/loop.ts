@@ -214,11 +214,12 @@ export function installLoop(ctx: Ctx, core: CoreState, parts: Pick<Parts, 'stage
 export function frameLoop(ctx: Ctx, loading: { drew(): void }): (ts?: number) => void {
   const timer = new THREE.Timer();
   function frame(ts?: number) {
+    // Asked for first: whatever this frame throws, the next one still comes.
+    requestAnimationFrame(frame);
     timer.update(ts);
     const delta = timer.getDelta();
     ctx.ticks.run({ delta, dt: Math.min(delta, 0.1), t: timer.getElapsed(), now: performance.now() });
     loading.drew();
-    requestAnimationFrame(frame);
   }
   return frame;
 }

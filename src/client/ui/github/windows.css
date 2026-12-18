@@ -89,3 +89,19 @@ article.gh-card > header { display: flex; align-items: center; gap: 8px; padding
 /* .modal.gh-labeler outranks the frame's .modal footer .grow, whatever order the sheets load in. */
 .modal.gh-labeler footer .grow { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
 .gh-labeler .gh-quiet a { color: #1d6fd6; font-weight: 800; }
+/* The new issue and new label dialogs (openNewIssue, openNewLabel) */
+.modal.gh-new-issue { width: min(680px, 100%); }
+.gh-new-issue textarea { min-height: 140px; }
+.gh-new-labels { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; max-height: 130px; overflow: auto; }
+.gh-new-labels small { color: var(--muted); font-weight: 700; }
+.gh-new-labels .label-pick .label { font-size: 12px; }
+.gh-color { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.gh-swatches { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; }
+.gh-swatch { width: 24px; height: 24px; padding: 0; border: 2px solid var(--ink); border-radius: 50%; cursor: pointer; }
+.gh-swatch[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--ink); }
+.gh-swatch:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--accent); }
+/* .modal.gh-new-label outranks the frame's text box rule, whatever order the sheets load in. */
+.modal.gh-new-label input.gh-hex { width: 104px; font: 14px ui-monospace, Menlo, monospace; padding: 6px 9px; }
+.modal.gh-new-label input.gh-hex.bad { border-color: var(--bad); }
+.gh-label-preview-row { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; color: var(--muted); }
+.gh-label-preview .label { font-size: 12px; }

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { ImageResult } from './decor.js';
+import { gh } from './github.js';
 import { changedImageType, type ChangedFile, type ChangeStatus, type ChangesState } from '../shared/protocol.js';
 
 // What a worker changed, for the Changes window at its desk: the files it touched and their diff,
@@ -122,16 +123,30 @@ function fields(out: string): string[] {
   return f;
 }
 
+/**
+ * What countLines found last time, by file, for as long as the file hasn't changed (its size and
+ * when it was written): the window polls every couple of seconds, and reading every new file in a
+ * checkout in full each time is megabytes of the same bytes.
+ */
+const counted = new Map<string, { size: number; mtimeMs: number; lines: number; binary: boolean }>();
+const COUNTED_MAX = 4000;
+
 async function countLines(file: string): Promise<{ lines: number; binary: boolean }> {
   try {
     const s = await stat(file);
     if (!s.isFile() || s.size > MAX_COUNT_BYTES) return { lines: 0, binary: false };
+    const was = counted.get(file);
+    if (was && was.size === s.size && was.mtimeMs === s.mtimeMs) return { lines: was.lines, binary: was.binary };
     const buf = await readFile(file);
-    if (buf.subarray(0, 8000).includes(0)) return { lines: 0, binary: true };
+    const binary = buf.subarray(0, 8000).includes(0);
     let n = 0;
-    for (let i = 0; i < buf.length; i++) if (buf[i] === 10) n++;
-    if (buf.length && buf[buf.length - 1] !== 10) n++;
-    return { lines: n, binary: false };
+    if (!binary) {
+      for (let i = 0; i < buf.length; i++) if (buf[i] === 10) n++;
+      if (buf.length && buf[buf.length - 1] !== 10) n++;
+    }
+    if (counted.size >= COUNTED_MAX) counted.clear();
+    counted.set(file, { size: s.size, mtimeMs: s.mtimeMs, lines: n, binary });
+    return { lines: n, binary };
   } catch {
     return { lines: 0, binary: false };
   }
@@ -319,7 +334,11 @@ export class Changes {
       const remote = remotes.includes('origin') ? 'origin' : remotes[0];
       if (!remote) return 'This project has no git remote to push to';
       await git(['push', '-u', remote, s.branch], t.cwd, 120_000, env);
-      const r = await run('gh', ['pr', 'create', '--head', s.branch, '--base', s.prBase, '--title', title.trim(), '--body', body], t.cwd, 120_000, env);
+      // Through gh(), so on a floor that isn't on GitHub it's that GitLab's merge request (gitlab-gh.ts).
+      const r = await gh(['pr', 'create', '--head', s.branch, '--base', s.prBase, '--title', title.trim(), '--body', body], t.cwd, 120_000, env).then(
+        (out): Result => ({ out, err: '', code: 0 }),
+        (err: Error): Result => ({ out: '', err: err.message, code: 1 }),
+      );
       const url = r.out.trim().split('\n').pop() ?? '';
       if (r.code !== 0 || !/^https?:\/\//.test(url)) throw new GitError(reason(r, url || 'gh pr create failed'));
       const number = Number(/\/(\d+)$/.exec(url)?.[1] ?? 0);

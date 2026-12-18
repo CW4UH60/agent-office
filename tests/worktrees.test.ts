@@ -163,3 +163,23 @@ test('a worktree deleted with its branch comes back from origin when it was push
   const refused = await trees.restore(made);
   assert.ok('error' in refused && /already (checked out|used by worktree)/.test(refused.error), JSON.stringify(refused));
 });
+
+test('a worktree that fails halfway leaves no folder or branch behind, and one that was there already is left alone', (t) => {
+  const f = fixture(t);
+  const trees = new Worktrees(f.dir);
+  // The checkout is written out, then a hook says no: git has made the branch and the folder by then.
+  const hook = path.join(f.dir, '.git', 'hooks', 'post-checkout');
+  writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  assert.match(String(trees.create('ada-0001')), /^Could not create a git worktree/);
+  assert.equal(f.git('branch', '--list', 'office/*'), '');
+  assert.ok(!existsSync(path.join(f.dir, '.agent-office', 'worktrees', 'ada-0001')));
+  assert.doesNotMatch(f.git('worktree', 'list'), /ada-0001/);
+  rmSync(hook);
+
+  // Someone's own branch of that name: the hire fails over it, and it stays.
+  f.git('branch', 'office/ada-0002');
+  assert.match(String(trees.create('ada-0002')), /^Could not create a git worktree/);
+  assert.equal(f.git('branch', '--list', 'office/*'), 'office/ada-0002');
+  // And the next one still works.
+  assert.equal(typeof trees.create('ada-0003'), 'object');
+});

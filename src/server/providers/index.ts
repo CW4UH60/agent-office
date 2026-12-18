@@ -10,6 +10,7 @@ import { grok } from './grok.js';
 import { muse } from './muse.js';
 import { opencode } from './opencode.js';
 import { pi } from './pi.js';
+import { visitor } from './visitor.js';
 import type { SomeAdapter } from './types.js';
 
 export type { LaunchPlan, ProviderAdapter, ProviderFloor, SomeAdapter } from './types.js';
@@ -24,6 +25,7 @@ export const PROVIDERS: Record<AgentProvider, SomeAdapter> = {
   pi,
   cursor,
   custom,
+  visitor,
 };
 
 /** The hook route /hooks/`route` serves, when it's one (see ProviderAdapter.hook). */

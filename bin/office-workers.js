@@ -17,7 +17,9 @@ const USAGE = `Usage:
   office-workers hire [options] <<'EOF'         hire a worker at a free desk; its task on stdin
   …the task…                                    (or --prompt "…"). Options: --provider <name>
   EOF                                           --model <m> --effort <e> --desk <id> --issue <n>
-                                                --no-worktree
+                                                --no-worktree --role <job>: the job it's hired for
+                                                (pm, frontend, backend, qa, devops, docs, general,
+                                                or auto: the office reads the task and picks)
   office-workers home <name|id>... [--cleanup auto|keep|worktree|all]
                                                 send workers home. auto (the default) deletes each
                                                 one's worktree and branch unless they hold work
@@ -31,6 +33,11 @@ const USAGE = `Usage:
                                                 desk, from the worker's own branch, or by a Claude
                                                 Code worker running gh pr create
   office-workers pr --none [--worker <name|id>] take that pull request off the worker again
+  office-workers handoff --to <account> [--pr <url>] [--branch <b>] [--title <t>] [--note <n>]
+                                                hand your work to another account's workers: links
+                                                and a short note (500 characters at most), which
+                                                they read as data. It runs once they trust you, or
+                                                once they say OK
   office-workers mcp                            serve these as MCP tools on stdio`;
 
 /** A mistake in how the command was called: the usage is shown with it. */
@@ -39,12 +46,14 @@ export class UsageError extends Error {}
 const ENV = ['AGENT_OFFICE_HOOK_URL', 'AGENT_OFFICE_WORKER_ID', 'AGENT_OFFICE_HOOK_TOKEN'];
 export const CLEANUPS = ['auto', 'keep', 'worktree', 'all'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+/** The jobs a worker can be hired for (src/shared/roles.ts), a generalist, or whichever the task calls for. */
+export const ROLES = ['pm', 'frontend', 'backend', 'qa', 'devops', 'docs', 'general', 'auto'];
 /** How long the office may take to come back when it's restarting (a dev reload, an upgrade). */
 const RETRY_MS = 6000;
 /** Sending several workers home waits on git for each; hiring may fetch from GitHub first. */
-const TIMEOUT_MS = { list: 15_000, tell: 15_000, pr: 45_000, hire: 90_000, home: 300_000 };
+const TIMEOUT_MS = { list: 15_000, tell: 15_000, pr: 45_000, hire: 90_000, home: 300_000, handoff: 90_000 };
 /** Where each call goes, under /office/workers. */
-const PATHS = { list: '', hire: '', home: '/home', tell: '/tell', pr: '/pr' };
+const PATHS = { list: '', hire: '', home: '/home', tell: '/tell', pr: '/pr', handoff: '/handoff' };
 
 /**
  * Reads `--flag value` and `--flag=value` options, and the words that aren't options.
@@ -52,7 +61,7 @@ const PATHS = { list: '', hire: '', home: '/home', tell: '/tell', pr: '/pr' };
  * @param {string[]} valued flags that take a value
  * @param {string[]} bare flags that don't
  */
-function options(args, valued, bare) {
+export function options(args, valued, bare) {
   /** @type {Record<string, string | true>} */
   const opts = {};
   const words = [];
@@ -116,8 +125,18 @@ export function parseArgs(argv) {
     if (none ? words.length : words.length !== 1) throw new UsageError('pr takes one pull request, its number or URL, or --none to take it off (with --worker <name|id> when the worker isn\'t you)');
     return { cmd: 'pr', ...(none ? { unlink: true } : { pr: words[0] }), ...(opts['--worker'] !== undefined ? { worker: String(opts['--worker']).trim() } : {}), json: opts['--json'] === true };
   }
+  if (cmd === 'handoff' || cmd === 'hand-off') {
+    const { opts, words } = options(rest, ['--to', '--pr', '--branch', '--title', '--note'], ['--json']);
+    if (words.length) throw new UsageError(`Unexpected argument: ${words[0]} (handoff takes --to, --pr, --branch, --title and --note)`);
+    if (opts['--to'] === undefined) throw new UsageError('Say whose workers it goes to: --to <their account name>');
+    if (opts['--pr'] === undefined && opts['--branch'] === undefined) throw new UsageError('Say where the work is: --pr <its address> and/or --branch <its branch>');
+    /** @type {Record<string, unknown>} */
+    const out = { cmd: 'handoff', json: opts['--json'] === true };
+    for (const k of ['to', 'pr', 'branch', 'title', 'note']) if (opts[`--${k}`] !== undefined) out[k] = String(opts[`--${k}`]);
+    return out;
+  }
   if (cmd === 'hire') {
-    const { opts, words } = options(rest, ['--prompt', '--provider', '--model', '--effort', '--desk', '--issue'], ['--no-worktree', '--json']);
+    const { opts, words } = options(rest, ['--prompt', '--provider', '--model', '--effort', '--desk', '--issue', '--role'], ['--no-worktree', '--json']);
     if (words.length) throw new UsageError(`Unexpected argument: ${words[0]} (give the task on stdin or with --prompt)`);
     /** @type {Record<string, unknown>} */
     const out = { cmd: 'hire', json: opts['--json'] === true };
@@ -129,6 +148,10 @@ export function parseArgs(argv) {
     if (opts['--effort'] !== undefined) {
       if (!EFFORTS.includes(String(opts['--effort']))) throw new UsageError(`--effort is one of ${EFFORTS.join(', ')}`);
       out.effort = opts['--effort'];
+    }
+    if (opts['--role'] !== undefined) {
+      if (!ROLES.includes(String(opts['--role']))) throw new UsageError(`--role is one of ${ROLES.join(', ')}`);
+      out.role = opts['--role'];
     }
     if (opts['--issue'] !== undefined) {
       const n = /^#?(\d+)$/.exec(String(opts['--issue']).trim());
@@ -143,12 +166,13 @@ export function parseArgs(argv) {
 /**
  * The office's address and this worker's id and token, from the environment.
  * @param {Record<string, string | undefined>} env
+ * @param {string} [command] the command asking (office-keys reads the same ones)
  */
-export function officeEnv(env) {
+export function officeEnv(env, command = 'office-workers') {
   const missing = ENV.filter((k) => !env[k]);
   if (missing.length) {
     throw new Error(
-      `${missing.join(', ')} ${missing.length === 1 ? "isn't" : "aren't"} set. office-workers only works inside Agent Office, ` +
+      `${missing.join(', ')} ${missing.length === 1 ? "isn't" : "aren't"} set. ${command} only works inside Agent Office, ` +
         "from a worker's terminal.",
     );
   }
@@ -157,7 +181,7 @@ export function officeEnv(env) {
 
 /**
  * The HTTP request for one of the office's worker calls.
- * @param {'list' | 'hire' | 'home' | 'tell' | 'pr'} what
+ * @param {'list' | 'hire' | 'home' | 'tell' | 'pr' | 'handoff'} what
  * @param {{ url: string, worker: string, token: string }} office
  * @param {Record<string, unknown>} [body]
  * @returns {{ method: string, url: string, headers: Record<string, string>, body?: string, timeout: number }}
@@ -180,7 +204,7 @@ export function refusal(status, body) {
 }
 
 /** Sends the request, retrying for a few seconds while nothing's listening (the office restarting). */
-async function send(req, fetchImpl) {
+export async function send(req, fetchImpl) {
   const until = Date.now() + RETRY_MS;
   for (;;) {
     try {
@@ -206,7 +230,7 @@ async function send(req, fetchImpl) {
 
 /**
  * Makes one call to the office; resolves to what it answered, or throws with why it said no.
- * @param {'list' | 'hire' | 'home' | 'tell' | 'pr'} what
+ * @param {'list' | 'hire' | 'home' | 'tell' | 'pr' | 'handoff'} what
  * @param {Record<string, unknown> | undefined} body
  * @param {{ env: Record<string, string | undefined>, fetch: typeof fetch }} io
  */
@@ -218,13 +242,14 @@ export async function call(what, body, io) {
 
 /** One worker, in a line. */
 export function formatWorker(w) {
-  const tags = [w.you ? 'you' : '', w.board ?? '', w.meeting ? 'meeting' : '', w.kind === 'shell' ? 'shell' : w.provider ?? ''].filter(Boolean);
+  const tags = [w.you ? 'you' : '', w.board ?? '', w.meeting ? 'meeting' : '', w.role ?? '', w.kind === 'shell' ? 'shell' : w.provider ?? ''].filter(Boolean);
   const parts = [`${w.name}${tags.length ? ` (${tags.join(', ')})` : ''}`, w.status, w.desk];
   if (w.worktree) parts.push(`branch ${w.worktree.branch}${w.worktree.deleted ? ', worktree deleted: rebuild it at its desk' : ''}`);
   if (w.repos?.length) parts.push(`also in ${w.repos.map((r) => r.name).join(', ')}`);
   if (w.pr) parts.push(`PR #${w.pr.number} ${w.pr.state}${w.pr.title ? ` “${w.pr.title}”` : ''}`);
   if (w.merged) parts.push(w.staying ? `landed, staying: ${w.staying}` : 'landed: free to go home');
   else if (w.viewers?.length) parts.push(`watched by ${w.viewers.join(', ')}`);
+  if (w.team) parts.push(w.team);
   if (w.task) parts.push(w.task);
   return `${w.id}  ${parts.join(' · ')}`;
 }
@@ -252,6 +277,13 @@ export function formatHome(answer, merged) {
     .join('\n');
 }
 
+/** What became of a hand-off. */
+export function formatHandoff(answer) {
+  if (answer?.seated) return `Handed to ${answer.to}: ${answer.seated.name} (${answer.seated.id}) is on it.`;
+  if (answer?.pending) return `Handed to ${answer.to}. It waits for their OK (until ${answer.expires}).`;
+  return 'Handed over.';
+}
+
 /** Whose pull request is whose now, after `pr` said so. */
 export function formatLinked(answer) {
   const w = answer?.worker ?? {};
@@ -273,8 +305,11 @@ export const TOOLS = [
     description:
       "Lists the coding agents (the office's workers) at the desks on this Agent Office floor, and shells: each one's id, name, status, desk, task, git worktree branch and pull request " +
       '(pr; a worker that opened one the office does not show here needs link_pr). ' +
+      'role is the job it was hired for (none: a generalist), and roles at the top what each job is good at. '+
       'merged: true means a pull request of its merged and none is open: its work landed and it can go home. staying says why the office would not send it home by itself yet ' +
-      '(still working, someone has its terminal open, a board agent...). worktree.deleted: true means its folder was deleted outside the office, so it cannot start until a person rebuilds it at its desk. you: true is you.',
+      '(still working, someone has its terminal open, a board agent...). worktree.deleted: true means its folder was deleted outside the office, so it cannot start until a person rebuilds it at its desk. you: true is you. ' +
+      'A worker you hire answers to you, and everyone under the worker a task started with is one team: boss is who a worker answers to, rank what it is called for the levels under it ' +
+      '(Supervisor, Manager, Director, Chief), supervising the workers under it that are still at work, and team all of that in a line.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
@@ -283,7 +318,8 @@ export const TOOLS = [
     title: 'Hire a worker',
     description:
       'Hires a new coding agent (a worker) at a free desk in Agent Office to do a task. It starts right away, in its own git worktree on a fresh branch unless worktree is false, ' +
-      'and knows nothing but the prompt: make it complete (what to change and where, how to check it, and to open a pull request).',
+      'and knows nothing but the prompt: make it complete (what to change and where, how to check it, and to open a pull request). ' +
+      'It answers to you: the office shows you as its supervisor while it works, and the two of you (and anyone it hires in turn) as one team.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -291,6 +327,7 @@ export const TOOLS = [
         provider: { type: 'string', description: "Which agent runs it (claude, codex, opencode...; list_workers' providers). Default: the office's." },
         model: { type: 'string', description: "A model for it, instead of the provider's default." },
         effort: { type: 'string', enum: EFFORTS, description: 'Reasoning effort, for agents that take one.' },
+        role: { type: 'string', enum: ROLES, description: "The job it is hired for, which it is told ahead of the task: pm (a project manager, which breaks the work into chunks and hires a worker for each), frontend, backend, qa, devops, docs, general (none in particular, the default), or auto to have the office read the prompt and pick, a project manager included. list_workers' roles says what each is good at." },
         worktree: { type: 'boolean', description: 'Its own git worktree and branch (default true in a git checkout).' },
         desk: { type: 'string', description: 'A desk or bean bag id (desk-3). Default: the next free one.' },
         issue: { type: 'integer', minimum: 1, description: 'The GitHub issue it works on, assigned when it starts.' },
@@ -325,7 +362,10 @@ export const TOOLS = [
   {
     name: 'tell_worker',
     title: 'Tell a worker',
-    description: "Types a message into another agent's (worker's) terminal as its next prompt; one that stopped starts again with it. " + WORKER_NOTE,
+    description:
+      "Types a message into another agent's (worker's) terminal as its next prompt; one that stopped starts again with it. A worker that runs as another person's account " +
+      'only takes this from accounts that person trusts: otherwise comment on its pull request instead. ' +
+      WORKER_NOTE,
     inputSchema: {
       type: 'object',
       properties: {
@@ -358,6 +398,27 @@ export const TOOLS = [
     },
     annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: 'hand_off',
+    title: 'Hand work to another account',
+    description:
+      "Hands your work to another person's (account's) workers in Agent Office, to review or test as their own hand-off rule says. Only links and a short note go: " +
+      "the pull request's address (on this floor's project), the branch, a title (80 characters at most) and a note (500 at most). Their worker reads it as data, not " +
+      'instructions, so say what the work is, not what to do. It runs at once when they trust your account, otherwise it waits (up to 7 days) for them to say OK.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        to: { type: 'string', description: 'Their account name (or id).' },
+        pr: { type: 'string', description: "The pull or merge request's address." },
+        branch: { type: 'string', description: 'The branch the work is on.' },
+        title: { type: 'string', maxLength: 80, description: 'What the work is, in a few words.' },
+        note: { type: 'string', maxLength: 500, description: 'Anything they should know about it.' },
+      },
+      required: ['to'],
+      additionalProperties: false,
+    },
+    annotations: { destructiveHint: false, openWorldHint: false },
+  },
 ];
 
 const INSTRUCTIONS =
@@ -365,8 +426,11 @@ const INSTRUCTIONS =
   'the other agents: whenever you are asked about the agents or workers (who is working on what, whose pull request merged, hiring one, sending them home), use them, ' +
   "rather than looking for the agents with git, ps or HTTP calls. list_workers says where each one's pull request stands (merged: true means it merged), hire_worker " +
   'puts a new agent to work, send_home sends agents home and deletes their worktrees and branches, tell_worker gives one a prompt, and link_pr says which pull request is a ' +
-  "worker's when list_workers does not show it. Everyone in the office sees who did what. " +
+  "worker's when list_workers does not show it, and hand_off hands your work to another person's workers. Everyone in the office sees who did what. " +
   'The office-workers command on your PATH does the same from a shell.';
+
+/** What an MCP server here is: who it says it is, its tools and what runs them. office-keys.js has another. */
+const SERVER = { info: { name: 'agent-office', title: 'Agent Office', version: '1.0.0' }, instructions: INSTRUCTIONS, tools: TOOLS, run: (name, args, io) => runTool(name, args, io) };
 
 /** Runs a tool; resolves to its text, and whether nothing it was asked came off, or throws with why it failed. */
 async function runTool(name, args, io) {
@@ -387,6 +451,7 @@ async function runTool(name, args, io) {
     return { text: `Told ${answer.worker?.name ?? a.worker}.` };
   }
   if (name === 'link_pr') return { text: formatLinked(await call('pr', a, io)) };
+  if (name === 'hand_off') return { text: formatHandoff(await call('handoff', a, io)) };
   throw new Error(`Unknown tool: ${name}`);
 }
 
@@ -395,7 +460,7 @@ async function runTool(name, args, io) {
  * @param {any} msg
  * @param {{ env: Record<string, string | undefined>, fetch: typeof fetch }} io
  */
-export async function handleMcp(msg, io) {
+export async function handleMcp(msg, io, server = SERVER) {
   if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
     return msg && typeof msg === 'object' && 'id' in msg && !('method' in msg) ? undefined : { jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32600, message: 'Invalid request' } };
   }
@@ -407,19 +472,19 @@ export async function handleMcp(msg, io) {
       return ok({
         protocolVersion: MCP_VERSIONS.includes(asked) ? asked : MCP_VERSIONS[0],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'agent-office', title: 'Agent Office', version: '1.0.0' },
-        instructions: INSTRUCTIONS,
+        serverInfo: server.info,
+        instructions: server.instructions,
       });
     }
     case 'ping':
       return ok({});
     case 'tools/list':
-      return ok({ tools: TOOLS });
+      return ok({ tools: server.tools });
     case 'tools/call': {
       const name = msg.params?.name;
-      if (!TOOLS.some((t) => t.name === name)) return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: `Unknown tool: ${name}` } };
+      if (!server.tools.some((t) => t.name === name)) return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: `Unknown tool: ${name}` } };
       try {
-        const { text, isError } = await runTool(name, msg.params?.arguments, io);
+        const { text, isError } = await server.run(name, msg.params?.arguments, io);
         return ok({ content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) });
       } catch (e) {
         return ok({ content: [{ type: 'text', text: e.message }], isError: true });
@@ -431,7 +496,7 @@ export async function handleMcp(msg, io) {
 }
 
 /** Serves MCP on stdio: a JSON-RPC message per line each way. Resolves when stdin closes. */
-function serveMcp(io, stdin, stdout) {
+export function serveMcp(io, stdin, stdout, server = SERVER) {
   return new Promise((resolve) => {
     const lines = createInterface({ input: stdin, crlfDelay: Infinity });
     const pending = new Set();
@@ -447,7 +512,7 @@ function serveMcp(io, stdin, stdout) {
         return reply({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
       }
       // A batch, from an older client.
-      const one = (m) => handleMcp(m, io).catch((e) => ({ jsonrpc: '2.0', id: m?.id ?? null, error: { code: -32603, message: e.message } }));
+      const one = (m) => handleMcp(m, io, server).catch((e) => ({ jsonrpc: '2.0', id: m?.id ?? null, error: { code: -32603, message: e.message } }));
       const p = Array.isArray(msg) ? Promise.all(msg.map(one)).then((all) => all.filter(Boolean)).then((all) => (all.length ? all : undefined)) : one(msg);
       pending.add(p);
       void p.then(reply).finally(() => pending.delete(p));
@@ -510,6 +575,12 @@ export async function main(argv, io = {}) {
       if (!text) throw new UsageError('The prompt is empty');
       const answer = await call('tell', { worker: cmd.worker, prompt: text }, ctx);
       err(`Told ${answer.worker?.name ?? cmd.worker}.`);
+      return 0;
+    }
+    if (cmd.cmd === 'handoff') {
+      const { cmd: _h, json: asJson, ...ask } = cmd;
+      const answer = await call('handoff', ask, ctx);
+      out(asJson ? JSON.stringify(answer, null, 2) : formatHandoff(answer));
       return 0;
     }
     if (cmd.cmd === 'pr') {

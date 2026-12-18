@@ -38,7 +38,7 @@ The office listens on `127.0.0.1:4600` inside its container, and everyone reache
 | --- | --- |
 | `/data/home/agent-office` | The office's own data: the password hash, accounts and invites, floors, chat, settings, arcade scores, each account's own Claude and GitHub sign-ins |
 | `/data/home/workspace` | The projects, cloned as `<owner>/<repo>`, with the workers' worktrees |
-| `/data/home/.local`, `.claude`, `.claude.json` | Claude Code itself, its sign-in, and the sessions workers resume |
+| `/data/home/.local`, `.claude`, `.claude.json` | Claude Code itself, its sign-in, and the sessions workers resume. The Operations floor's folder is in `.local/state/agent-office` |
 | `/data/home/.config/gh`, `.gitconfig` | The GitHub CLI's sign-in and git's name and email |
 | `/data/ssh` | The SSH host key, so ssh still trusts the office after a redeploy |
 | `/data/team` | Teammates' SSH keys, from **👥 Invite teammates** |

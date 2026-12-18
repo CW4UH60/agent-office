@@ -1,11 +1,18 @@
 import { execFile } from 'node:child_process';
+import path from 'node:path';
 import type { GhCheck, GhCloseReason, GhComment, GhIssue, GhIssueDetail, GhLabel, GhMergeMethod, GhPull, GhPullDetail, GhRepoInfo, GhReviewComment, GhState } from '../shared/protocol.js';
 import type { GhAs } from './signins.js';
+import { createIssue, createLabel } from './github-create.js';
 
 const REFRESH_MS = 90_000;
 /** How long the repo's list of labels is kept before the label picker asks GitHub again. */
 const LABELS_MS = 60_000;
 type GhRunner = (args: string[], cwd: string, timeout?: number, env?: Record<string, string>) => Promise<string>;
+/**
+ * To GitHub a pull request is an issue too, so comments and labels go to …/issues/N for both. A
+ * floor on a GitLab (gitlab-gh.ts) has to know which N means: this header, which GitHub ignores, says.
+ */
+const kindHeader = (kind: 'issue' | 'pull') => ['-H', `X-Agent-Office-Kind: ${kind}`];
 
 /** Turns gh's stderr into something a person standing at the board can act on. */
 export function friendlyGhError(raw: string): string {
@@ -20,8 +27,27 @@ export function friendlyGhError(raw: string): string {
   return lines.slice(-2).join(' ') || raw;
 }
 
+/** Checkouts whose project isn't on GitHub, and what answers gh there instead (gitlab-gh.ts). */
+const routed = new Map<string, GhRunner>();
+
+/** From now on gh run in `dir`, or in a folder inside it (a worker's worktree), is answered by `runner`; none undoes it. */
+export function routeGh(dir: string, runner: GhRunner | undefined) {
+  if (runner) routed.set(path.resolve(dir), runner);
+  else routed.delete(path.resolve(dir));
+}
+
+/** What answers gh in `cwd`: the innermost routed checkout it's in, if any. */
+function routedFor(cwd: string): GhRunner | undefined {
+  const at = path.resolve(cwd);
+  let best: [string, GhRunner] | undefined;
+  for (const [dir, runner] of routed) if ((at === dir || at.startsWith(dir + path.sep)) && (!best || dir.length > best[0].length)) best = [dir, runner];
+  return best?.[1];
+}
+
 /** Runs gh as the office, or with `env` as someone signed in to their own GitHub (see signins.ts). */
 export function gh(args: string[], cwd: string, timeout = 30_000, env?: Record<string, string>): Promise<string> {
+  const instead = routedFor(cwd);
+  if (instead) return instead(args, cwd, timeout, env);
   return new Promise((resolve, reject) => {
     execFile('gh', args, { cwd, maxBuffer: 32 * 1024 * 1024, timeout, env }, (err, stdout, stderr) => {
       if (err) {
@@ -283,7 +309,7 @@ export class GitHub {
     try {
       // -f sends the body as a plain string: no @file reading, no {owner} filling in.
       const jq = '{id: .node_id, author: {login: .user.login}, body, createdAt: .created_at, url: .html_url}';
-      const out = await this.runGh(['api', '--method', 'POST', `repos/{owner}/{repo}/issues/${n}/comments`, '-f', `body=${body}`, '--jq', jq], this.dir, undefined, as?.env);
+      const out = await this.runGh(['api', '--method', 'POST', `repos/{owner}/{repo}/issues/${n}/comments`, ...kindHeader(kind), '-f', `body=${body}`, '--jq', jq], this.dir, undefined, as?.env);
       [comment] = commentsOf([JSON.parse(out)]);
     } catch (err) {
       return { error: (err as Error).message };
@@ -359,6 +385,32 @@ export class GitHub {
     return this.labelList.list;
   }
 
+  /** Opens an issue, as `as` or else the office. Returns its number and where it is, or why it wasn't opened. */
+  async newIssue(title: string, body: string, labels: string[], as?: GhAs): Promise<{ number?: number; url?: string; error?: string }> {
+    try {
+      const made = await createIssue((args) => this.runGh(args, this.dir, undefined, as?.env), title, body, labels);
+      // A look already under way was asked before it was opened, so look again after it.
+      void this.refreshIssues().then(() => (this.issues.items.some((i) => i.number === made.number) ? undefined : this.refreshIssues()));
+      return made;
+    } catch (err) {
+      return { error: (err as Error).message };
+    }
+  }
+
+  /** Makes a label in the repository, as `as` or else the office. Returns it, or why it wasn't made. */
+  async newLabel(name: string, color: string, description: string, as?: GhAs): Promise<{ label?: GhLabel; error?: string }> {
+    try {
+      const had = await this.repoLabels().catch(() => []);
+      if (had.some((l) => l.name.toLowerCase() === name.toLowerCase())) return { error: `There's already a label named “${name}”` };
+      const label = await createLabel((args) => this.runGh(args, this.dir, undefined, as?.env), name, color, description);
+      // The label picker asks for the list again, with this one on it.
+      this.labelList = undefined;
+      return { label };
+    } catch (err) {
+      return { error: (err as Error).message };
+    }
+  }
+
   /**
    * Puts labels on an issue or PR and takes others off (to GitHub a PR is an issue too), as `as` or
    * else the office. Returns the labels it has now, or why they didn't change.
@@ -369,16 +421,16 @@ export class GitHub {
     let now: GhLabel[] | undefined;
     try {
       // -f labels[]=… sends a JSON array of plain strings: no @file reading, no {owner} filling in.
-      if (add.length) now = labels(JSON.parse(await this.runGh(['api', '--method', 'POST', path, ...add.flatMap((l) => ['-f', `labels[]=${l}`]), '--jq', jq], this.dir, undefined, as?.env)));
+      if (add.length) now = labels(JSON.parse(await this.runGh(['api', '--method', 'POST', path, ...kindHeader(kind), ...add.flatMap((l) => ['-f', `labels[]=${l}`]), '--jq', jq], this.dir, undefined, as?.env)));
       for (const l of remove) {
         try {
-          now = labels(JSON.parse(await this.runGh(['api', '--method', 'DELETE', `${path}/${encodeURIComponent(l)}`, '--jq', jq], this.dir, undefined, as?.env)));
+          now = labels(JSON.parse(await this.runGh(['api', '--method', 'DELETE', `${path}/${encodeURIComponent(l)}`, ...kindHeader(kind), '--jq', jq], this.dir, undefined, as?.env)));
         } catch (err) {
           // Someone took it off already, which is what was asked for.
           if (!/label does not exist/i.test((err as Error).message)) throw err;
         }
       }
-      now ??= labels(JSON.parse(await this.runGh(['api', `${path}?per_page=100`, '--jq', jq], this.dir)));
+      now ??= labels(JSON.parse(await this.runGh(['api', `${path}?per_page=100`, ...kindHeader(kind), '--jq', jq], this.dir)));
     } catch (err) {
       // Some may have changed before it failed.
       void (kind === 'issue' ? this.refreshIssues() : this.refreshPulls());

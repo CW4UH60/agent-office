@@ -1,5 +1,6 @@
 import './style.css';
 import { Net } from './net';
+import { watchAccessSession } from './shared/access-session';
 import { DesktopNotifier } from './notify';
 import { store, loadProfile, loadSettings } from './state';
 import { PlayerController, groundAt } from './player';
@@ -47,9 +48,12 @@ import { installGong } from './features/gong';
 import { installGallery, installHanging } from './features/hanging';
 import { installHerald } from './features/herald';
 import { installHud } from './features/hud';
+import { installTouch, thumbsFit } from './features/touch';
 import { installJukebox } from './features/jukebox';
 import { installMeeting } from './features/meeting';
 import { installNeedsYou } from './features/needsyou';
+import { installRanks } from './features/ranks';
+import { installTeamTables } from './features/team-tables';
 import { installPalette } from './features/palette';
 import { installPeers } from './features/peers';
 import { installRooftop } from './features/rooftop';
@@ -72,8 +76,8 @@ const chose3d = new URLSearchParams(location.search).has('3d');
 if (chose3d) history.replaceState(null, '', location.pathname);
 /** Offers the 2D view (/lite) where the 3D is hard going. */
 const offer2d = (why: 'touch' | 'slow') => chose3d || offerLite(why);
-// A phone can't walk around the office: the 2D view is made for it.
-if (touchOnly()) offer2d('touch');
+// A phone can't walk around the office: the 2D view is made for it. A folding one opened up, or a tablet, has thumb controls (features/touch).
+if (touchOnly() && !thumbsFit()) offer2d('touch');
 // The models made in Blender, loaded before the world they're in is built (see world/models.ts).
 await preloadModels();
 
@@ -106,6 +110,7 @@ parts.rooftop = installRooftop(ctx, { ambient: parts.stage.ambient, hemi: parts.
 
 // You, and how you talk to the office.
 parts.net = new Net(() => store.profile, () => parts.arrival.whereNow());
+watchAccessSession(parts.net);
 parts.voice = new Voice(parts.net);
 parts.me = makeMe(ctx);
 parts.settings = loadSettings();
@@ -142,6 +147,8 @@ parts.maps = installMaps(ctx, core, parts);
 parts.peers = installPeers(ctx, core, parts);
 parts.walking = installWalking(ctx, core, parts);
 parts.views = installWorkerViews(ctx, core, parts);
+installRanks(ctx, parts);
+installTeamTables(ctx);
 parts.actions = installWorkerActions(ctx, core, parts);
 parts.waiting = installWaiting(ctx, core, parts);
 parts.needsYou = installNeedsYou(ctx, parts);
@@ -179,6 +186,7 @@ installChat(ctx);
 parts.talk = installVoice(ctx, { tv: parts.tv });
 installDictation(ctx);
 parts.hud = installHud(ctx, core, parts);
+installTouch(ctx);
 
 // ---- Main loop ---------------------------------------------------------------------------------------
 fitWindow(ctx);

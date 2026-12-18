@@ -1,4 +1,4 @@
-import type { PlanWindow } from '../../shared/protocol';
+import type { PlanLimits, PlanWindow } from '../../shared/protocol';
 import { store } from '../state';
 import { $, h } from './dom';
 import { panelHide } from './menu';
@@ -34,14 +34,24 @@ function windowRow(w: PlanWindow, now: number): HTMLElement[] {
   ];
 }
 
-/** The Claude plan's 5-hour session and weekly limits, under the workers. Click to read them again. */
-export function renderLimits() {
-  const s = store.limits;
-  const el = $('limits');
-  el.classList.toggle('hidden', !s.windows.length);
-  if (!s.windows.length) return;
-  const now = Date.now();
+/** One provider's plan: its heading, a meter per window, and a word when it's spent or stale. */
+function planSection(name: string, s: PlanLimits, now: number, first: boolean): HTMLElement[] {
   const plan = s.plan ? s.plan.charAt(0).toUpperCase() + s.plan.slice(1) : '';
-  el.replaceChildren(h('h3', {}, 'Claude limits', plan ? h('span.plan', {}, plan) : null, panelHide('limits')), ...s.windows.flatMap((w) => windowRow(w, now)));
-  if (now - s.at > STALE_MS) el.append(h('div.row.muted', {}, `As of ${new Date(s.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`));
+  const out = [h('h3', {}, `${name} limits`, plan ? h('span.plan', {}, plan) : null, first ? panelHide('limits') : null), ...s.windows.flatMap((w) => windowRow(w, now))];
+  if (s.blocked) {
+    const next = s.windows.map((w) => w.resetsAt ?? Infinity).filter((t) => t > now).sort((a, b) => a - b)[0];
+    out.push(h('div.row.blocked', {}, `Used up${next && next !== Infinity ? `, back ${fmtReset(next, now)}` : ''}`));
+  }
+  if (now - s.at > STALE_MS) out.push(h('div.row.muted', {}, `As of ${new Date(s.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`));
+  return out;
+}
+
+/** The Claude and Codex plans' 5-hour session and weekly limits, under the workers. Click to read them again. */
+export function renderLimits() {
+  const plans = ([['Claude', store.limits], ['Codex', store.codexLimits]] as const).filter(([, s]) => s.windows.length);
+  const el = $('limits');
+  el.classList.toggle('hidden', !plans.length);
+  if (!plans.length) return;
+  const now = Date.now();
+  el.replaceChildren(...plans.flatMap(([name, s], i) => planSection(name, s, now, i === 0)));
 }

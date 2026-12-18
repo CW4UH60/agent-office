@@ -6,7 +6,7 @@ import { MAX_WORKER_LIMIT, parseWorkerLimit } from '../../machine.js';
 import { OFFICE_MAP } from '../../../shared/maps/index.js';
 import { isThemePick } from '../../../shared/theme.js';
 import { PROMPTS, PROMPT_MAX, isPromptId } from '../../../shared/prompts.js';
-import type { SettingsClientMsg } from '../../../shared/protocol.js';
+import type { HandoffsClientMsg, SettingsClientMsg } from '../../../shared/protocol.js';
 import type { Ctx } from '../../office/context.js';
 import { str } from '../../office/input.js';
 import type { HandlerMap, ViewPieces } from './types.js';
@@ -32,7 +32,9 @@ export const mapNews = (ctx: Ctx, was: string, who?: string) => {
 };
 
 export const settingsHandlers = {
+  // Where the office posts what its workers are doing is an admin's to say, like its other outside ends.
   'notify.webhook'(ctx, c, msg) {
+    if (!ctx.meOf(c.accountId).admin) return ctx.warn(c, 'Only admins can change the team notifications');
     const who = c.peer.name;
     const url = str(msg.url, 4096).trim();
     const err = ctx.webhook.set(url, who);
@@ -40,6 +42,7 @@ export const settingsHandlers = {
     if (!err) ctx.toastAll(url ? `📣 ${who} set up team notifications` : `${who} turned off team notifications`);
   },
   'notify.test'(ctx, c) {
+    if (!ctx.meOf(c.accountId).admin) return ctx.warn(c, 'Only admins can test the team notifications');
     const who = c.peer.name;
     void ctx.webhook.test(who).then((err) => ctx.sendTo(c, { t: 'toast', text: err ?? '📣 Sent a test message', level: err ? 'warn' : 'info' }));
   },
@@ -58,6 +61,8 @@ export const settingsHandlers = {
     void ctx.upgrader.check();
   },
   'upgrade.start'(ctx, c) {
+    // It rebuilds the office and restarts it under everyone.
+    if (!ctx.meOf(c.accountId).admin) return ctx.warn(c, 'Only admins can upgrade the office');
     const who = c.peer.name;
     void ctx.upgrader.start(who).then((err) => {
       if (err) ctx.warn(c, err);
@@ -133,4 +138,4 @@ export const settingsHandlers = {
     if (err) return ctx.warn(c, err);
     ctx.toastAll(choice ? `🤖 ${who} set the office’s default worker` : `🤖 ${who} put the office’s default worker back to ${path.basename(ctx.cfg.agentCmd)}`);
   },
-} satisfies HandlerMap<SettingsClientMsg>;
+} satisfies HandlerMap<Exclude<SettingsClientMsg, HandoffsClientMsg>>;

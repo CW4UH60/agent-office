@@ -2,9 +2,12 @@ import './boards.css';
 import type { GhIssue, GhLabel, GhPull, WorkerInfo } from '../../shared/protocol';
 import type { Net } from '../net';
 import { store, workerForPull } from '../state';
+import { forgeText, onGitLabFloor } from './forge';
 import { h, openModal, timeAgo } from './dom';
 import { openIssue } from './github/issue-window';
 import { labelChip, openLabels } from './github/labels';
+import { openNewIssue } from './github/new-issue';
+import { openNewLabel } from './github/new-label';
 import { inProgress } from './github/progress';
 import type { BoardActions } from './github/prompts';
 import { openPull } from './github/pull-window';
@@ -113,7 +116,7 @@ function queueChip(issue: number): Node | '' {
     if (w) return workerChip(w, `${w.name} is working on this at ${store.plan().byId.get(w.deskId)?.label ?? 'a desk'} · ${provider}`);
     return h('span.qchip.running', {}, `🤖 ${t.workerName ?? 'a worker'} · ${provider}`);
   }
-  return t.pr ? h('span.qchip.done', {}, `🔀 PR #${t.pr.number} · ${provider}`) : '';
+  return t.pr ? h('span.qchip.done', {}, forgeText(`🔀 PR #${t.pr.number} · ${provider}`)) : '';
 }
 
 function card(n: number, title: string, meta: (Node | string)[], i: number, onclick: () => void, onLabels: () => void) {
@@ -135,9 +138,17 @@ function card(n: number, title: string, meta: (Node | string)[], i: number, oncl
 export function openBoard(kind: 'issues' | 'pulls', net: Net, actions: BoardActions) {
   const body = h('div.body');
   const status = h('span.board-status');
-  const refresh = h('button.btn', { title: 'Refresh from GitHub', onclick: () => net.send({ t: 'gh.refresh' }) }, '🔄 Refresh');
+  const refresh = h('button.btn', { title: forgeText('Refresh from GitHub'), onclick: () => net.send({ t: 'gh.refresh' }) }, '🔄 Refresh');
   const close = h('button.btn.close', { 'aria-label': 'Close' }, '✕');
-  const el = h('div.modal.board', { role: 'dialog', 'aria-label': kind === 'issues' ? 'Issues board' : 'Pull requests board' }, h('header', {}, h('h2', {}, kind === 'issues' ? '📌 Issues' : '🔀 Pull Requests'), status, refresh, close), body);
+  // The issues board is where issues and the repo's labels are made.
+  const make =
+    kind === 'issues'
+      ? [
+          h('button.btn', { type: 'button', title: forgeText('Open a new issue on GitHub'), onclick: () => openNewIssue(net) }, '➕ New issue'),
+          h('button.btn', { type: 'button', title: forgeText('Make a new label in the GitHub repository'), onclick: () => openNewLabel(net) }, '🏷️ New label'),
+        ]
+      : [];
+  const el = h('div.modal.board', { role: 'dialog', 'aria-label': kind === 'issues' ? 'Issues board' : forgeText('Pull requests board') }, h('header', {}, h('h2', {}, kind === 'issues' ? '📌 Issues' : forgeText('🔀 Pull Requests')), status, ...make, refresh, close), body);
 
   const filters = loadFilters(kind);
   /** What each column's filter box holds (column key → text), for as long as the board is open. */
@@ -256,7 +267,7 @@ export function openBoard(kind: 'issues' | 'pulls', net: Net, actions: BoardActi
     const caret = active instanceof HTMLInputElement ? ([active.selectionStart, active.selectionEnd] as const) : null;
     body.replaceChildren();
     if (st.error && !st.items.length) {
-      body.append(h('div.board-error', {}, `Couldn't load from GitHub: ${st.error}`, h('br'), h('small', {}, githubErrorHint(st.error))));
+      body.append(h('div.board-error', {}, `${forgeText("Couldn't load from GitHub")}: ${st.error}`, ...(onGitLabFloor() ? [] : [h('br'), h('small', {}, githubErrorHint(st.error))])));
       return;
     }
     const all = boardLabels(st.items);
@@ -310,7 +321,7 @@ export function openBoard(kind: 'issues' | 'pulls', net: Net, actions: BoardActi
     status.textContent = st.loading ? 'Refreshing…' : st.fetchedAt ? `Updated ${timeAgo(st.fetchedAt)}` : '';
   }, 15000);
   const modal = openModal(el, {
-    doing: kind === 'issues' ? '📋 at the issues board' : '🔀 at the PR board',
+    doing: kind === 'issues' ? '📋 at the issues board' : forgeText('🔀 at the PR board'),
     onClose: () => {
       unsubs.forEach((u) => u());
       clearInterval(timer);

@@ -1,10 +1,10 @@
 import type { WorkerAction } from '../../../shared/protocol';
 
 /**
- * What a worker's body is doing: resting, arms up for joy, arms crossed waiting on you, typing, or
- * acting out its latest tool call.
+ * What a worker's body is doing: resting, arms up for joy, arms crossed waiting on you, typing,
+ * acting out its latest tool call, or away with its plan spent (daydreaming, or on vacation).
  */
-export type Act = 'rest' | 'up' | 'waiting' | 'type' | WorkerAction;
+export type Act = 'rest' | 'up' | 'waiting' | 'type' | 'daydream' | 'vacation' | WorkerAction;
 
 /** One way of holding itself, blended into the next over a moment (see Worker.update). */
 export interface Stance {
@@ -92,6 +92,31 @@ export function stanceOf(act: Act, t: number, s: Stance): Stance {
       s.lid = 0.55;
       s.look = -0.035;
       s.lift = 0;
+      break;
+    case 'daydream':
+      // Chin in one hand, the other idle on the desk, gazing up and off at nothing, miles away.
+      s.armLx = -1;
+      s.armRx = -2;
+      s.armRz = -0.5;
+      s.reach = 0.8;
+      s.lean = 0.12;
+      s.roll = 0.1 + Math.sin(t * 0.7) * 0.03;
+      s.turn = -0.3 + Math.sin(t * 0.45) * 0.18;
+      s.lid = 0.7;
+      s.look = 0.04;
+      s.lift = Math.sin(t * 1.1) * 0.012;
+      break;
+    case 'vacation':
+      // Right back in its chair, hands behind its head, feet up, dozing behind its sunglasses.
+      s.armLx = s.armRx = -3.3;
+      s.armLz = 0.55;
+      s.armRz = -0.55;
+      s.lean = -0.42;
+      s.roll = Math.sin(t * 0.8) * 0.05;
+      s.kick = 0.14;
+      s.lid = 0.12;
+      s.look = 0.02;
+      s.lift = Math.sin(t * 1.1) * 0.012;
       break;
     case 'waiting': {
       // Arms crossed, hip cocked, tapping a foot.

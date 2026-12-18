@@ -4,7 +4,12 @@
 //
 // Browser-safe: no node imports, the hire dialog reads this too.
 
-export const AGENT_PROVIDERS = ['claude', 'opencode', 'codex', 'grok', 'muse', 'dsh', 'pi', 'cursor', 'custom'] as const;
+/**
+ * Every agent a worker can run. The last, `visitor`, is never hired from the office: it's the desk of
+ * an agent working somewhere else (a chat, another machine) that checked in here (see
+ * server/providers/visitor.ts), so the office can watch it.
+ */
+export const AGENT_PROVIDERS = ['claude', 'opencode', 'codex', 'grok', 'muse', 'dsh', 'pi', 'cursor', 'custom', 'visitor'] as const;
 
 export type AgentProvider = (typeof AGENT_PROVIDERS)[number];
 
@@ -325,6 +330,14 @@ export const PROVIDER_META: Record<AgentProvider, ProviderMeta> = {
     name: 'Custom',
     unpicked: 'A custom --agent runs as it is: set its model and effort in --agent-args.',
     usage: { note: 'Usage is untracked unless compatible Claude Code hooks report it.' },
+  },
+  visitor: {
+    label: 'Visitor',
+    name: 'Visitor',
+    // Its desk's terminal runs bin/visitor-screen.js, which shows what the visitor reports.
+    bin: 'node',
+    unpicked: 'A visitor is an agent working somewhere else that checked in here: it brings its own model.',
+    usage: { note: 'A visitor works somewhere else: the office does not meter it.' },
   },
 };
 

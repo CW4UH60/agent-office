@@ -1,6 +1,7 @@
 import './elevator.css';
 import type { CloneProgress, FloorInfo, RepoChoice, ServerMsg } from '../../shared/protocol';
-import { cloneLabel, cloneStep, floorPalette, normalizeRepo, sameRepo } from '../../shared/floors';
+import { OPERATIONS_ICON, cloneLabel, cloneStep, floorPalette, sameRepo } from '../../shared/floors';
+import { projectPick, siteOf } from '../../shared/remotes';
 import { ROOF, ROOF_NAME } from '../../shared/rooftop';
 import type { Net } from '../net';
 import { store } from '../state';
@@ -62,6 +63,8 @@ export function openElevator(opts: ElevatorOptions): void {
   // Nowhere to go yet: the panel greets you. It closes like any other; the elevator (or the floor
   // name in the corner) opens it again.
   const setup = !store.floor;
+  /** The floors that are projects: all but Operations, which is always there. */
+  const projects = () => store.floors.filter((f) => !f.operations);
   const { net } = opts;
   let filter = '';
   let selected: string | null = null;
@@ -70,13 +73,13 @@ export function openElevator(opts: ElevatorOptions): void {
   let seen = false;
   let startTimer: number | undefined;
   let error = '';
-  let showAdd = setup || !store.floors.length;
+  let showAdd = setup || !projects().length;
   /** The search box and list are in place (rebuilding them would lose the focus mid-typing). */
   let built = false;
 
   const floorsEl = h('div.floors');
   const addEl = h('div.add');
-  const input = h('input', { type: 'text', placeholder: 'Search your repositories, or type owner/name', 'aria-label': 'Repository', autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement;
+  const input = h('input', { type: 'text', placeholder: 'Search your repositories, or type owner/name or a GitLab address', 'aria-label': 'Repository', autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement;
   const listEl = h('div.repo-list', { role: 'listbox', 'aria-label': 'Repositories' });
   const statusEl = h('div');
   const addBtn = h('button.btn.primary', { type: 'button' }, '🛗 Add floor');
@@ -114,8 +117,8 @@ export function openElevator(opts: ElevatorOptions): void {
     net.send({ t: 'floor.repos' });
   };
 
-  /** What "Add floor" would add: the row picked, else what's typed if it's owner/name. */
-  const choice = (): string | undefined => selected ?? normalizeRepo(filter);
+  /** What "Add floor" would add: the row picked, else what's typed if it's owner/name or a GitLab project's address. */
+  const choice = (): string | undefined => selected ?? projectPick(filter);
 
   const floorButton = (f: FloorInfo, i: number) => {
     // Down in the garage, your floor is somewhere to go back up to.
@@ -133,12 +136,12 @@ export function openElevator(opts: ElevatorOptions): void {
     const btn = h(
       'button.floor-btn',
       { type: 'button', class: here ? 'here' : '', disabled: f.cloning || here, title: here ? "You're on this floor" : f.cloning ? 'Still being cloned' : `Ride ${mine ? 'back up ' : ''}to ${f.name}` },
-      h('span.floor-no', { style: `background:${p.trim}` }, String(i + 1)),
+      h('span.floor-no', { style: `background:${p.trim}` }, f.operations ? OPERATIONS_ICON : String(i + 1)),
       h(
         'span.floor-text',
         {},
         h('span.floor-name', {}, f.name, here ? h('span.here-tag', {}, 'you are here') : mine ? h('span.here-tag', {}, 'your floor') : null),
-        h('span.floor-sub', {}, [f.repo ?? f.dir, f.cloning ? f.clone?.detail : ''].filter(Boolean).join(' · ')),
+        h('span.floor-sub', {}, [f.operations ? "The office's own floor: workers who work for the office itself" : (f.repo ?? f.dir), f.cloning ? f.clone?.detail : ''].filter(Boolean).join(' · ')),
         f.cloning ? cloneBar(f.clone) : null,
       ),
       h('span.floor-stats', {}, ...stats.flatMap((s, j) => (j ? [' ', s] : [s]))),
@@ -160,14 +163,15 @@ export function openElevator(opts: ElevatorOptions): void {
       stop.addEventListener('click', () => confirmDialog(`Stop cloning ${f.repo ?? f.name}?`, "What's come down so far is thrown away. You can add it again any time.", '⏹️ Stop cloning', () => net.send({ t: 'floor.cancel', floor: f.id })));
       return h('div.floor-row', {}, btn, stop);
     }
-    if (!store.me.admin) return btn;
+    // Operations is the office's own: it stays.
+    if (!store.me.admin || f.operations) return btn;
     const off = h('button.btn.floor-off', { type: 'button', title: `Take ${f.name} off the building`, 'aria-label': `Remove ${f.name}` }, '🗑');
     off.addEventListener('click', () => confirmRemove(f));
     return h('div.floor-row', {}, btn, off);
   };
 
   const confirmRemove = (f: FloorInfo) => {
-    const next = store.floors.find((o) => o.id !== f.id && !o.cloning);
+    const next = store.floors.find((o) => o.id !== f.id && !o.cloning && !o.operations);
     const workers = f.workers ? `Its ${f.workers} worker${f.workers === 1 ? '' : 's'} stop${f.workers === 1 ? 's' : ''}. ` : '';
     const people = f.people ? `Everyone on it rides the elevator to ${next ? next.name : 'the lobby'}. ` : '';
     // The office was started in it: its accounts, password and chat live in that .agent-office too, and stay.
@@ -270,13 +274,13 @@ export function openElevator(opts: ElevatorOptions): void {
     addBtn.classList.remove('hidden');
     const r = store.repos;
     const q = filter.trim().toLowerCase();
-    const typed = normalizeRepo(filter);
+    const typed = projectPick(filter);
     const matches = r.list.filter((x) => !q || x.name.toLowerCase().includes(q) || (x.description ?? '').toLowerCase().includes(q));
     const rows: HTMLElement[] = [];
-    // owner/name that isn't in the list (someone else's public repository): offer it anyway.
+    // owner/name that isn't in the list (someone else's public repository), or a GitLab project's address: offer it anyway.
     if (typed && !r.list.some((x) => sameRepo(x.name, typed))) rows.push(repoRow({ name: typed, private: false, description: 'Not in your list — the office will try to clone it' }));
     rows.push(...matches.slice(0, SHOWN).map(repoRow));
-    if (!rows.length) rows.push(h('p.empty', { style: 'padding:10px' }, r.loading ? 'Asking GitHub for your repositories…' : r.error ? '' : q ? 'Nothing matches. Type owner/name to clone any repository.' : 'No repositories.'));
+    if (!rows.length) rows.push(h('p.empty', { style: 'padding:10px' }, r.loading ? 'Asking GitHub for your repositories…' : r.error ? '' : q ? 'Nothing matches. Type owner/name to clone any repository, or paste the address of a project on your GitLab.' : 'No repositories.'));
     if (matches.length > SHOWN) rows.push(h('p.empty', { style: 'padding:8px 10px' }, `…and ${matches.length - SHOWN} more — type to narrow it down`));
     listEl.replaceChildren(...rows);
     const pick = choice();
@@ -287,12 +291,21 @@ export function openElevator(opts: ElevatorOptions): void {
     const on = addingFloor();
     const lines = adding
       ? [
-          h('p.note.busy', {}, on ? `⏳ Cloning ${on.repo ?? adding} into ${store.projectsDir.dir}/${on.repo ?? adding}` : `⏳ Asking GitHub about ${adding}…`),
+          h('p.note.busy', {}, on ? `⏳ Cloning ${on.repo ?? adding} into ${store.projectsDir.dir}/${on.repo ?? adding}` : `⏳ Asking ${siteOf(adding)} about ${adding}…`),
           on ? cloneBar(on.clone) : null,
           on ? h('p.note', {}, [cloneStep(on.clone), on.clone?.detail].filter(Boolean).join(' · ')) : null,
           h('p.note', {}, 'You can close this and carry on: everyone hears when the new floor opens.'),
         ]
-      : [h('p.note', {}, `Cloned into ${dest} with this machine's gh login. Everything on the new floor works in that checkout.`, change)];
+      : [
+          h(
+            'p.note',
+            {},
+            pick && siteOf(pick) !== 'GitHub'
+              ? `Cloned into ${dest} as one of the office's GitLab identities (☰ → 🗝️ Secrets). Everything on the new floor works in that checkout, and its boards show the project's issues and merge requests from GitLab.`
+              : `Cloned into ${dest} with this machine's gh login. Everything on the new floor works in that checkout.`,
+            change,
+          ),
+        ];
     statusEl.replaceChildren(...lines.filter((l): l is HTMLElement => !!l), ...[r.error, error].filter(Boolean).map((e) => h('p.err', {}, e)));
     addBtn.disabled = !!adding || !pick || store.floors.some((f) => sameRepo(f.repo, pick));
     addBtn.textContent = adding ? '⏳ Cloning…' : pick ? `🛗 Add ${pick}` : '🛗 Add floor';
@@ -300,7 +313,7 @@ export function openElevator(opts: ElevatorOptions): void {
     if (!built) {
       built = true;
       addEl.replaceChildren(
-        h('h3', {}, setup && !store.floors.length ? 'Pick your first project' : '➕ Add a project'),
+        h('h3', {}, setup && !projects().length ? 'Pick your first project' : '➕ Add a project'),
         h('div.repo-search', {}, input, refreshBtn),
         listEl,
         statusEl,
@@ -363,7 +376,7 @@ export function openElevator(opts: ElevatorOptions): void {
   input.addEventListener('input', () => {
     filter = input.value;
     // Typing something else drops the row that was picked, unless it's still what's typed.
-    if (selected && !sameRepo(selected, normalizeRepo(filter))) selected = null;
+    if (selected && !sameRepo(selected, projectPick(filter))) selected = null;
     renderAdd();
   });
   input.addEventListener('keydown', (e) => {
@@ -388,7 +401,7 @@ export function openElevator(opts: ElevatorOptions): void {
     ? h(
         'p.intro',
         {},
-        store.floors.length
+        projects().length
           ? 'Every project is a floor of this building. Pick a floor to ride to, or add another project.'
           : "Every project is a floor of this building, and it doesn't have any yet. Pick one of your repositories: the office clones it and it becomes the first floor.",
       )

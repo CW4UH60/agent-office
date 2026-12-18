@@ -1,4 +1,6 @@
 import type { Ctx } from './context.js';
+import { startKeyNudges } from '../keys-nudge.js';
+import { startKeySweeper } from '../keys/office.js';
 import { SLOW_CLIENT_BYTES } from './client.js';
 
 /** The office's own clocks: terminals re-sent to viewers who fell behind, and the heartbeat. Returns what stops them. */
@@ -31,7 +33,12 @@ export function startTimers(ctx: Ctx): () => void {
     if (accountsMoved) ctx.accountsChanged();
   }, 20_000);
 
+  const stopNudges = startKeyNudges(ctx); // first, so it hears of what the first sweep revokes
+  const stopKeys = startKeySweeper(ctx);
+
   return () => {
+    stopKeys();
+    stopNudges();
     clearInterval(heartbeat);
     clearInterval(resync);
   };

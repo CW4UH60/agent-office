@@ -6,9 +6,14 @@ import type { PromptSource } from '../prompts.js';
 import type { Pty } from '../ptys.js';
 import type { UsageTracker } from '../usage.js';
 import type { Worktrees } from '../worktrees.js';
+import type { Approval } from './answered.js';
 import type { HeadlessTerminal } from './terminal.js';
 
 export type Worktree = NonNullable<WorkerInfo['worktree']>;
+
+/** The sign-ins an agent runs on (see ProviderAdapter.signIn), and what they're called on a worker's desk. */
+export type AgentSignIn = 'claude' | 'codex';
+export const SIGN_IN_NAMES: Readonly<Record<AgentSignIn, string>> = { claude: 'Claude', codex: 'ChatGPT / Codex' };
 
 export interface HookEnv {
   url: string;
@@ -39,16 +44,29 @@ export interface OpenedPr {
 }
 
 /**
- * Runs a worker as the account that hired it, on that account's own Claude and GitHub sign-ins
- * (see signins.ts). Workers hired without an account run as the office, as they always have.
+ * Runs a worker as the account that hired it, on that account's own Claude, GitHub and ChatGPT /
+ * Codex sign-ins (see signins.ts). Workers hired without an account run as the office, as they always have.
  */
 export interface RunAs {
-  /** Whether the account has a Claude sign-in its workers can start on. */
-  claudeReady(owner: string): boolean;
+  /** Whether the account has a sign-in to `which` its workers can start on. */
+  ready(owner: string, which: AgentSignIn): boolean;
   /** What to tell the account when it hasn't. */
-  why(which: 'claude'): string;
+  why(which: AgentSignIn): string;
   /** Puts the account's sign-ins in place of the office's in `env`; `dirs` are where the worker starts. */
   apply(owner: string, env: Record<string, string>, dirs: string[]): Record<string, string>;
+}
+
+/**
+ * The secrets an admin keeps in the office (☰ → Secrets, see server/secrets.ts), as the workers of
+ * one floor meet them: handed out when a worker starts, and hidden in what its terminal prints.
+ */
+export interface WorkerSecrets {
+  /** Puts what's granted to this worker in the environment it's about to start with. */
+  apply(who: { id: string; name: string; agent: string; owner?: string }, env: Record<string, string>): void;
+  /** `text` with every secret's value blanked out. */
+  mask(text: string): string;
+  /** The same for a stream: what may be shown comes out of `emit`. */
+  masker(emit: (data: string) => void): { write(data: string): void; flush(): void };
 }
 
 export interface Worker {
@@ -69,6 +87,8 @@ export interface Worker {
   screenDirty: boolean;
   lastLines: string[];
   leftNeedsInputAt: number;
+  /** Its permission prompts, from the hook that asks to the answer on its screen (see answered.ts). */
+  approval?: Approval;
   keyframeAt: number;
   hookToken: string;
   /** Claude never reported SessionStart: it's stuck on a trust/login/onboarding screen. */
@@ -99,6 +119,10 @@ export interface Worker {
   unsaved?: boolean;
   /** Where this run's own output starts, below the scrollback carried over from before. */
   fresh?: { readonly line: number };
+  /** Its new terminal is still being filled with what the last one showed: nothing on it is this run's yet. */
+  stale?: boolean;
+  /** The last "out of usage" message on its screen that was acted on (see checkScreen). */
+  spentSeen?: { readonly line: number };
   /** Its lost worktree is being put back (see rebuild): the folder coming back mustn't wake it before that's done. */
   rebuilding?: boolean;
 }
@@ -135,6 +159,8 @@ export interface WorkerHandle<S = unknown> {
   pendingPrompt?: string;
   /** Moves it to `status`, raising its flag and bringing its branch up to date as that goes. */
   setStatus(status: WorkerStatus): void;
+  /** A hook says it wants permission: its screen says when it was answered (see answered.ts). */
+  permissionAsked(): void;
   /** Tells everyone how it's doing now. */
   emit(): void;
   /** Saves every worker (workers.json). */

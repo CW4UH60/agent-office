@@ -6,6 +6,7 @@ import { relayUpgrade, tunneledService } from '../relay.js';
 import { sameOrigin } from '../http/util.js';
 import type { Ctx } from '../office/context.js';
 import { onConnection } from './connection.js';
+import { accessSession } from '../http/routes/cf-access.js';
 
 function refuseUpgrade(socket: Duplex) {
   socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
@@ -33,8 +34,17 @@ export function acceptWebSockets(ctx: Ctx, server: http.Server | https.Server) {
       socket.destroy();
       return;
     }
-    const session = url.pathname === '/ws' && sameOrigin(req, cfg) ? auth.fromRequest(req) : undefined;
-    if (!session) return refuseUpgrade(socket);
-    wss.handleUpgrade(req, socket, head, (ws) => onConnection(ctx, ws, url, session));
+    if (url.pathname !== '/ws' || !sameOrigin(req, cfg)) return refuseUpgrade(socket);
+    const cookie = auth.fromRequest(req);
+    if (cookie) return wss.handleUpgrade(req, socket, head, (ws) => onConnection(ctx, ws, url, cookie));
+    // Behind Cloudflare Access its token is a session too; someone still in the lobby gets no socket at all.
+    void accessSession(ctx, req).then(
+      (via) => {
+        if (!via || !('session' in via)) return refuseUpgrade(socket);
+        const session = via.session;
+        wss.handleUpgrade(req, socket, head, (ws) => onConnection(ctx, ws, url, session));
+      },
+      () => refuseUpgrade(socket),
+    );
   });
 }

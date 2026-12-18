@@ -26,6 +26,24 @@ class List<T> {
   }
 }
 
+/** The entries whose throw has been logged, so a tick that throws every frame says so once. */
+const reported = new WeakSet<object>();
+
+/**
+ * Runs an entry's `fn`, logging what it throws instead of letting it out: one broken part mustn't
+ * stop the frame loop or keep a message from the handlers after it. `once` logs an entry's first
+ * throw only (a tick runs every frame).
+ */
+function guarded<A>(e: { fn: (a: A) => void }, what: string, a: A, once = false): void {
+  try {
+    e.fn(a);
+  } catch (err) {
+    if (once && reported.has(e)) return;
+    reported.add(e);
+    console.error(`${what} threw${once ? ' (logged once)' : ''}:`, err);
+  }
+}
+
 /** The list at `key` of `map`, made the first time it's wanted. */
 function listAt<K, T>(map: Map<K, List<T>>, key: K): List<T> {
   let list = map.get(key);
@@ -67,10 +85,11 @@ export class Messages<M extends { t: string }> {
   }
 
   dispatch(m: M): void {
-    for (const e of this.before.get(m.t)?.items ?? []) e.fn(m);
+    const what = `A handler of '${m.t}'`;
+    for (const e of this.before.get(m.t)?.items ?? []) guarded(e, what, m);
     this.apply(m);
-    for (const e of this.any.items) e.fn(m);
-    for (const e of this.after.get(m.t)?.items ?? []) e.fn(m);
+    for (const e of this.any.items) guarded(e, what, m);
+    for (const e of this.after.get(m.t)?.items ?? []) guarded(e, what, m);
   }
 }
 
@@ -198,8 +217,9 @@ export class Ticks {
     return listAt(this.phases, phase).add({ fn });
   }
 
+  /** Every phase's ticks, in order. One that throws is logged and skipped, and the frame goes on. */
   run(f: Frame): void {
-    for (const phase of TICK_PHASES) for (const e of this.phases.get(phase)?.items ?? []) e.fn(f);
+    for (const phase of TICK_PHASES) for (const e of this.phases.get(phase)?.items ?? []) guarded(e, `A '${phase}' tick`, f, true);
   }
 }
 

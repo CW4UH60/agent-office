@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Installed at /usr/local/sbin/agent-office-dispatch (root:root 0755) by deploy/provision.sh on
+# purser.cloud. The GitLab runner may run exactly this via sudo (/etc/sudoers.d/agent-office-dispatch).
+#
+# It hands the office a task from outside it: a JSON body on stdin (floor, prompt, from, and
+# optionally owner, provider, model, effort, worktree, desk) goes to POST /office/dispatch on the office's
+# loopback hook port, with the token the office writes for root and its own user only. The office
+# seats a new worker at a free desk on that floor, where anyone in the office can watch it.
+# Prints the office's answer; exits non-zero when the office says no.
+#
+# With `visit` as its argument it's a visitor instead (an agent working somewhere else checking in
+# for a desk, reporting, or checking out): the JSON goes to POST /office/visitors (docs/visitors.md).
+set -euo pipefail
+umask 077
+
+case "${1:-dispatch}" in
+  dispatch) route=dispatch ;;
+  visit) route=visitors ;;
+  *) echo "agent-office-dispatch: dispatch (the default) or visit" >&2; exit 2 ;;
+esac
+
+# The office's data folder: under AGENT_OFFICE_HOME from its unit, else the newest one under its
+# user's home.
+dir=""
+office_home=$(systemctl show agent-office -p Environment --value 2>/dev/null | tr ' ' '\n' | sed -n 's/^AGENT_OFFICE_HOME=//p' | head -1 || true)
+[[ -n "$office_home" && -s "$office_home/.agent-office/dispatch-token" ]] && dir="$office_home/.agent-office"
+if [[ -z "$dir" ]]; then
+  run_user=$(systemctl show agent-office -p User --value 2>/dev/null || true)
+  run_home=$(getent passwd "${run_user:-agentoffice}" | cut -d: -f6 || true)
+  if [[ -n "$run_home" ]]; then
+    token_file=$(find "$run_home" -maxdepth 4 -path '*/.agent-office/dispatch-token' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2- || true)
+    [[ -n "$token_file" ]] && dir=$(dirname "$token_file")
+  fi
+fi
+[[ -n "$dir" ]] || { echo "agent-office-dispatch: no dispatch token found. Is the office up, on a version with dispatch? (journalctl -u agent-office)" >&2; exit 1; }
+port=$(cat "$dir/hook-port" 2>/dev/null || true)
+[[ "$port" =~ ^[0-9]+$ ]] || { echo "agent-office-dispatch: no hook port in $dir/hook-port" >&2; exit 1; }
+
+body=$(head -c 65536)
+[[ -n "$body" ]] || { echo "agent-office-dispatch: give the task as JSON on stdin" >&2; exit 2; }
+
+# The token goes in a header file, never on a command line where ps would show it.
+hdr=$(mktemp)
+trap 'rm -f "$hdr"' EXIT
+printf 'Authorization: Bearer %s\n' "$(tr -d '[:space:]' <"$dir/dispatch-token")" >"$hdr"
+
+out=$(printf '%s' "$body" | curl -sS --max-time 120 -H @"$hdr" -H 'Content-Type: application/json' \
+  --data-binary @- -w '\n%{http_code}' "http://127.0.0.1:$port/office/$route")
+code=${out##*$'\n'}
+printf '%s\n' "${out%$'\n'*}"
+[[ "$code" == 200 ]] || { echo "agent-office-dispatch: the office answered $code" >&2; exit 1; }

@@ -1,0 +1,8 @@
+/* A team's color and pattern beside a worker's name, in the Workers panel and the 2D view's cards. */
+.team-swatch { flex: none; width: 14px; height: 14px; border-radius: 4px; border: 2px solid var(--ink); }
+.lite-card .team-swatch { margin-top: 4px; }
+/* A worker under a boss sits in from it, a step for each level down. */
+.workers li.in-team, .lite-worker.in-team { margin-left: calc(var(--team-depth, 0) * 12px); }
+.workers li.in-team { box-shadow: inset 4px 0 0 var(--team-color); padding-left: 8px; }
+.lite-worker.in-team { border-left-width: 8px; border-left-color: var(--team-color); }
+.pill.supervising { background: #3a86ff; color: #fff; }

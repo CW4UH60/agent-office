@@ -22,6 +22,7 @@ export function people(ctx: Ctx): People {
   const onlineAccounts = () => new Set([...ctx.clients.values()].map((c) => c.accountId).filter((id): id is string => !!id));
   /** Tells each admin what the accounts are now, and everyone whether they're (still) an admin. */
   const accountsChanged = () => {
+    ctx.floorsChanged(); // whether Operations has its key manager goes by who's an admin
     let state: ReturnType<Accounts['state']> | undefined;
     for (const c of ctx.clients.values()) {
       if (c.out) continue;

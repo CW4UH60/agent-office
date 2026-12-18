@@ -1,14 +1,16 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { MEETING_SEATS } from '../shared/layout.js';
 import { MEETING_NOTES_DIR, MEETING_PATTERNS, isMeetingPattern, meetingRecord, outputProblem, slugify } from '../shared/meetings.js';
 import { isAgentEffort, isAgentProvider, tokensOf, type AgentChoice, type AgentEffort, type AgentProvider, type Meeting, type MeetingRecord, type MeetingRequest, type MeetingState, type MeetingTurn, type WorkerInfo, type WorkerStatus } from '../shared/protocol.js';
 import { validateWorkerEffort, validateWorkerModel } from './agents.js';
+import { saveJson } from './atomic.js';
 import { providerMeta, takesEffort, takesModel } from '../shared/providers.js';
 import { gitError, type WorktreeRef, type WorktreeState } from './worktrees.js';
+import type { OfficeHire } from './workers/hiring.js';
 import { PROMPTS, fillPrompt, type PromptId, type PromptVars } from '../shared/prompts.js';
 
 const execFileP = promisify(execFile);
@@ -20,7 +22,7 @@ export interface MeetingWorkers {
   readonly officeDefault?: AgentChoice;
   list(): WorkerInfo[];
   /** Seats an agent at a chair of the meeting table, for meeting `meeting`, in its worktree when it has one. */
-  seat(deskId: string, by: string, prompt: string, provider: AgentProvider, model: string | undefined, effort: AgentEffort | undefined, meeting: { id: string; worktree?: Meeting['worktree'] }, owner?: string): WorkerInfo | string;
+  seat(deskId: string, by: string, prompt: string, provider: AgentProvider, model: string | undefined, effort: AgentEffort | undefined, meeting: { id: string; worktree?: Meeting['worktree'] }, owner?: string, office?: OfficeHire): WorkerInfo | string;
   prompt(id: string, text: string, by?: string): string | undefined;
   /** Keys into its terminal: Esc, to stop what it's doing. */
   write(id: string, data: string, by: string): void;
@@ -115,9 +117,8 @@ export class MeetingRoom {
     return { current: this.current && { ...this.current, seats: this.current.seats.map((s) => ({ ...s })), turns: this.current.turns.map((t) => ({ ...t })) }, past: this.past.slice() };
   }
 
-  /** Calls a meeting. Returns why it couldn't, or undefined once everyone is sitting down. */
-  /** `owner` is the account calling it: the workers run on its sign-ins, and a review panel's review is posted as it. */
-  start(req: MeetingRequest, by: string, owner?: string): string | undefined {
+  /** Calls a meeting; why it couldn't, or undefined once everyone sits. `owner` (the caller's account) is who its workers run as and its review is posted as; `office` who answers for them without one (workers/hiring.ts). */
+  start(req: MeetingRequest, by: string, owner?: string, office?: OfficeHire): string | undefined {
     if (this.current?.status === 'running') return `The meeting room is busy with “${this.current.title}”: stop that meeting first`;
     if (!isMeetingPattern(req.pattern)) return 'Unknown meeting pattern';
     const pattern = MEETING_PATTERNS[req.pattern];
@@ -128,7 +129,7 @@ export class MeetingRoom {
     // Nobody picked: the office's default worker, model and effort included.
     const picked = req.provider !== undefined ? { provider: req.provider, model: req.model, effort: req.effort } : (this.workers.officeDefault ?? { provider: this.workers.defaultProvider });
     const provider = picked.provider;
-    if (!isAgentProvider(provider) || (provider === 'custom' && this.workers.defaultProvider !== 'custom')) return 'Unknown agent provider';
+    if (!isAgentProvider(provider) || provider === 'visitor' || (provider === 'custom' && this.workers.defaultProvider !== 'custom')) return 'Unknown agent provider';
     const model = takesModel(provider) ? picked.model || undefined : undefined;
     const effort = takesEffort(provider) && isAgentEffort(picked.effort) ? picked.effort : undefined;
     const bad = validateWorkerModel('agent', provider, model) ?? validateWorkerEffort('agent', provider, effort);
@@ -157,13 +158,15 @@ export class MeetingRoom {
     // The last meeting's workers make room: they go home, and their worktree is tidied away after them.
     const last = this.current;
     if (last) void this.dismiss(last);
+    // If this one can't start after all, the last one has still gone home: the room is empty, not stuck on it.
+    const failed = (why: string) => (last && (this.archive(last), (this.current = null), this.changed()), why);
     const busy = MEETING_SEATS.slice(0, count).find((d) => this.workers.list().some((w) => w.deskId === d.id));
-    if (busy) return 'Someone is still sitting at the meeting table';
+    if (busy) return failed('Someone is still sitting at the meeting table');
 
     let worktree: Meeting['worktree'];
     if (this.trees) {
       const made = this.trees.create(`meeting-${slug}-${id.slice(0, 4)}`);
-      if (typeof made === 'string') return made;
+      if (typeof made === 'string') return failed(made);
       const { note, ...ref } = made;
       worktree = ref;
       if (note) this.events.toast(`🌿 The meeting's worktree ${note}`, 'info');
@@ -201,11 +204,11 @@ export class MeetingRoom {
     for (let i = 0; i < m.seats.length; i++) {
       const part = first.find((p) => p.seat === i);
       const text = `${this.brief(m, i)}\n\n${part ? this.ask(m, part) : this.say('meeting.wait')}`;
-      const w = this.workers.seat(m.seats[i].deskId, `${by} (meeting)`, text, provider, model, effort, { id, worktree }, owner);
+      const w = this.workers.seat(m.seats[i].deskId, `${by} (meeting)`, text, provider, model, effort, { id, worktree }, owner, office);
       if (typeof w === 'string') {
         for (const s of m.seats) if (s.workerId) void this.workers.kill(s.workerId);
         if (worktree && this.trees) void this.trees.remove(worktree, 'all');
-        return w;
+        return failed(w);
       }
       m.seats[i].workerId = w.id;
       m.seats[i].workerName = w.name;
@@ -691,11 +694,7 @@ export class MeetingRoom {
   }
 
   private persist() {
-    try {
-      writeFileSync(this.statePath, JSON.stringify({ current: this.current, past: this.past }, null, 2), { mode: 0o600 });
-    } catch {
-      // disk issues shouldn't take the office down
-    }
+    saveJson(this.statePath, { current: this.current, past: this.past }); // disk issues shouldn't take the office down
   }
 
   private restore() {

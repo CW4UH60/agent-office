@@ -6,6 +6,9 @@ import type { Config } from '../config.js';
 import type { Auth } from '../auth.js';
 import type { Accounts } from '../accounts.js';
 import type { SignIns, GhAs } from '../signins.js';
+import type { Secrets, SecretScene } from '../secrets.js';
+import type { KeyVault } from '../keys/vault.js';
+import type { RemoteFloors } from '../remote-floors.js';
 import type { ModelCatalogue } from '../models.js';
 import type { Tailnet } from '../tailnet.js';
 import type { Team } from '../team.js';
@@ -14,6 +17,10 @@ import type { Services } from '../services.js';
 import type { ImageProxy } from '../decor.js';
 import type { Ledger } from '../usage.js';
 import type { PlanLimitsReader } from '../limits.js';
+import type { CodexLimitsReader } from '../codex-limits.js';
+import type { TokenWatch } from '../out-of-tokens.js';
+import type { WorkerAccessBook } from '../worker-access.js';
+import type { VisitorCodes } from '../visitor-codes.js';
 import type { Webhook } from '../webhook.js';
 import type { Machine } from '../machine.js';
 import type { Building, FloorDef } from '../building.js';
@@ -23,6 +30,7 @@ import type { Themes } from '../theme.js';
 import type { Maps } from '../maps.js';
 import type { OfficePrompts } from '../prompts.js';
 import type { LeaveOnMerge } from '../leave-on-merge.js';
+import type { Handoffs } from '../handoffs.js';
 import type { ChatLog } from '../history.js';
 import type { Arcade, HighScores } from '../cabinet.js';
 import type { AgentProvider, FloorInfo, Me, ServerMsg, ServiceInfo, ServicesState, SignInKind } from '../../shared/protocol.js';
@@ -61,12 +69,32 @@ export interface BuildingServices {
   maps: Maps;
   prompts: OfficePrompts;
   leaveOnMerge: LeaveOnMerge;
+  /** The hand-off rules: who takes a worker's work from there (see handoffs.ts). */
+  handoffs: Handoffs;
   ledger: Ledger;
   signins: SignIns;
+  /** What an admin keeps in ☰ → Secrets, and which workers get it. */
+  secrets: Secrets;
+  /** The root credentials in ☰ → Keys, and the short-lived keys made with them (see keys/vault.ts). */
+  keys: KeyVault;
+  /** Adds floors for projects on a GitLab the office has an identity for; the building adds GitHub's. */
+  remotes: RemoteFloors;
+  /** The office as the secrets' rules see it: its agents, floors and workers. */
+  secretScene(): SecretScene;
+  /** Tells each admin what the secrets are now. */
+  secretsChanged(): void;
   /** The office's own Claude plan limits. */
   limits: PlanLimitsReader;
+  /** The office's Codex plan limits: one Codex sign-in for everyone. */
+  codexLimits: CodexLimitsReader;
   /** Each account's own, once it runs on a Claude sign-in of its own. */
   accountLimits: Map<string, { key: string; reader: PlanLimitsReader }>;
+  /** Which workers are out of tokens, their plan spent (see out-of-tokens.ts). */
+  tokens: TokenWatch;
+  /** Who may use whose worker, and what guests have spent there (see worker-access.ts). */
+  access: WorkerAccessBook;
+  /** Each account's code for its own visitors (see visitor-codes.ts). */
+  visitorCodes: VisitorCodes;
   webhook: Webhook;
   machine: Machine;
   /** Whose plan `c` sees: their own, on an account with its own Claude sign-in; else the office's. */
@@ -116,7 +144,7 @@ export interface FloorHelpers {
   floorsChanged(): void;
   /** Drops a `floorsChanged` still waiting to go out (the office is closing). */
   cancelFloorsChanged(): void;
-  /** Where someone arriving goes: the floor they asked for, else the first one there is. */
+  /** Where someone arriving goes: the floor they asked for, else the first project's. */
   arrivalFloor(wanted: string | null): Floor | undefined;
   /**
    * Takes `floor` off the building (already out of floors.json): everyone on it rides the elevator to
@@ -171,8 +199,8 @@ export interface Gates {
    */
   withFreshBase(c: Client, floor: Floor | Floor[], go: () => void): void;
   /** Runs `go` with how the office acts on GitHub for `c`: as them, or as itself (no account, or an admin's choice). */
-  withGitHub(c: Client, go: (as: GhAs | undefined) => void, refused?: (why: string) => void): void;
-  /** Needs a Claude sign-in of its own when the worker it starts runs Claude. */
+  withGitHub(c: Client, go: (as: GhAs | undefined) => void, refused?: (why: string) => void, floor?: Floor): void;
+  /** The sign-in of its own the worker it starts needs: Claude to run Claude, ChatGPT / Codex to run Codex. */
   claudeFor(provider: string | undefined): SignInKind | undefined;
 }
 

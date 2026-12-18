@@ -2,35 +2,48 @@
 // One that needs you goes to the top, in red, saying what it's asking and for how long.
 
 import { needyFirst } from '../nextup';
+import { ownerLine } from '../shared/ownership';
+import { awayOf } from '../shared/away';
+import { pausedOf } from '../shared/paused';
 import { store } from '../state';
 import { DESK_BY_ID } from '../../shared/layout';
+import { byTeam, rankedName } from '../../shared/ranks';
 import { $, h, STATUS_LABEL, timeAgo } from './dom';
+import { spotsNow, supervisingPill, teamLine, teamSwatch } from './ranks';
+import { pausedPill } from './paused';
 import { usageLabel, usageTitle } from './usage';
+import { roleBadge } from './role';
 import { providerLabel, providerUsageState, providerWaitingLabel, resolvedProvider, modelBadge } from './provider';
 
 export function renderWorkers(onOpen: (id: string) => void) {
   const ul = $('workers');
   ul.replaceChildren();
-  const workers = needyFirst(store.workers.values());
+  // A team stays together, under its lead, where its first member would be.
+  const spots = spotsNow();
+  const workers = byTeam(needyFirst(store.workers.values()), spots);
   for (const w of workers) {
     const asking = w.status === 'needs_input' && !w.lost;
+    const spot = spots.get(w.id);
     const provider = w.kind === 'agent' ? providerLabel(w.provider, store.project) : null;
     const providerKind = w.kind === 'agent' ? resolvedProvider(w.provider, store.project) : undefined;
     const usageState = w.kind === 'agent' ? providerUsageState(w.provider, store.project, w.usage) : undefined;
     const waiting = usageState === 'waiting' ? providerWaitingLabel(providerKind, store.project) : '';
     const usageNote = usageState === 'untracked' ? ' · usage untracked' : waiting ? ` · ${waiting}` : '';
     const badge = w.kind === 'agent' ? modelBadge(w.provider, w.model, w.effort, w.usage?.model) : undefined;
-    const sub = [provider && `⚙️ ${provider}${badge ? ` · ${badge}` : ''}${usageNote}`, w.worktree && `🌿 ${w.worktree.branch}`, w.repos?.length && `🗂️ ${w.repos.length + 1} repos`, w.pr && `🔀 PR #${w.pr.number}`, w.activity || w.title || w.prompt].filter(Boolean).join(' · ');
+    // Out of tokens: daydreaming or on vacation, in place of what it would be doing.
+    const away = awayOf(w, store.outOfTokens);
+    const sub = [ownerLine(w.id), spot && teamLine(w, spot), roleBadge(w.role), away && `${away.icon} ${away.short}`, provider && `⚙️ ${provider}${badge ? ` · ${badge}` : ''}${usageNote}`, w.worktree && `🌿 ${w.worktree.branch}`, w.repos?.length && `🗂️ ${w.repos.length + 1} repos`, w.pr && `🔀 PR #${w.pr.number}`, (!away && pausedOf(w)?.line) || w.activity || w.title || w.prompt].filter(Boolean).join(' · ');
     // What it's stopped on, and since when, on a line of its own under its name.
     const ask = asking ? h('span.ask', {}, `🙋 ${w.activity ?? 'Waiting on an answer'}${w.waitingSince ? ` · ${timeAgo(w.waitingSince)}` : ''}`) : null;
     ul.append(
       h(
         'li',
-        { class: asking ? 'needs-you-row' : '', onclick: () => onOpen(w.id), title: asking ? `${w.name} needs you: open its terminal to answer` : `Open ${w.name}'s terminal` },
+        { class: `${asking ? 'needs-you-row' : ''}${spot ? ' in-team' : ''}`, style: spot ? `--team-color:${spot.color};--team-depth:${spot.depth}` : undefined, onclick: () => onOpen(w.id), title: asking ? `${w.name} needs you: open its terminal to answer` : `Open ${w.name}'s terminal` },
         h('span.dot', { style: `background:${w.color}` }),
-        h('span.name', {}, w.name, sub ? h('span.sub', {}, sub) : null,
+        spot ? teamSwatch(spot) : null,
+        h('span.name', {}, rankedName(w.name, spot), sub ? h('span.sub', {}, sub) : null,
           usageState === 'tracked' && w.usage ? h('span.cost', { title: usageTitle(w.usage, providerKind) }, usageLabel(w.usage, providerKind)) : null),
-        w.lost ? h('span.pill.lost', { title: 'Its worktree was deleted outside agent-office: open it to fix it' }, 'worktree deleted') : h('span.pill', { class: w.status }, asking ? 'NEEDS YOU' : (STATUS_LABEL[w.status] ?? w.status)),
+        w.lost ? h('span.pill.lost', { title: 'Its worktree was deleted outside agent-office: open it to fix it' }, 'worktree deleted') : away ? h('span.pill.away', { title: `${away.line}` }, away.words) : (supervisingPill(w, spot) ?? pausedPill(w) ?? h('span.pill', { class: w.status }, asking ? 'NEEDS YOU' : (STATUS_LABEL[w.status] ?? w.status))),
         ask,
       ),
     );

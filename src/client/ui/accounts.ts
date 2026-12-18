@@ -5,6 +5,7 @@ import { store } from '../state';
 import { h, openModal, timeAgo } from './dom';
 import { confirmDialog } from './prompt';
 import { copyButton } from './team';
+import { accessPanel } from './office-access';
 
 export const inviteLink = (v: AccountInvite) => `${location.origin}/join#${v.token}`;
 
@@ -27,6 +28,8 @@ export function openAccounts(net: Net) {
   const body = h('div.body.team.accounts');
   const close = h('button.btn.close', { 'aria-label': 'Close' }, '✕');
   const signedInAs = h('span.grow');
+  // Behind Cloudflare Access: the lobby, and who signs in as whom (empty elsewhere).
+  const access = accessPanel();
   const el = h(
     'div.modal',
     { role: 'dialog', 'aria-label': 'Accounts', style: 'width:min(680px,100%)' },
@@ -64,6 +67,7 @@ export function openAccounts(net: Net) {
       body.append(h('div.cmd', {}, h('pre', {}, inviteLink(v)), copyButton('Copy', () => inviteLink(v))));
     }
     if (store.invites) body.append(h('p.note', {}, 'On this office they also need a way in first: see 👥 Invite teammates.'));
+    body.append(access.el);
 
     const list = h('ul.team-list');
     for (const a of s.accounts) {
@@ -162,6 +166,7 @@ export function openAccounts(net: Net) {
   const modal = openModal(el, {
     onClose: () => {
       unsubs.forEach((u) => u());
+      access.stop();
       onInvited = null;
     },
   });

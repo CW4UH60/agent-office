@@ -7,10 +7,13 @@
  */
 import { OFFICE_PLAN } from '../../shared/maps';
 import { SLAB, inElevator } from '../../shared/layout';
+import { OPERATIONS_ICON } from '../../shared/floors';
 import { ROOF, ROOF_NAME } from '../../shared/rooftop';
 import { renderTitle } from '../shared/title';
 import { lastFloor, lastSpot, store, type Spot } from '../state';
 import { routeAccountsMessage } from '../ui/accounts';
+import { routeSecretsMessage } from '../ui/secrets';
+import { routeKeysMessage } from '../ui/keys';
 import { openChangesFor, routeChangesMessage } from '../ui/changes';
 import { $, toast } from '../ui/dom';
 import { routeElevatorMessage } from '../ui/elevator';
@@ -66,6 +69,8 @@ export function installArrival(ctx: Ctx, core: CoreState, parts: ArrivalParts) {
   ctx.messages.onAny(routeChangesMessage);
   ctx.messages.onAny(routeTeamMessage);
   ctx.messages.onAny(routeAccountsMessage);
+  ctx.messages.onAny(routeSecretsMessage);
+  ctx.messages.onAny(routeKeysMessage);
   ctx.messages.onAny(routePullMessage);
   ctx.messages.onAny(routeElevatorMessage);
   ctx.messages.onAny((msg) => routeWhiteboardMessage(msg, net));
@@ -187,16 +192,18 @@ export function installArrival(ctx: Ctx, core: CoreState, parts: ArrivalParts) {
     }
     if (!p) {
       $('project-name').textContent = '🏢 Agent Office';
-      $('project-meta').textContent = store.floors.length ? '🛗 Take the elevator to a floor' : '🛗 No floors yet — add a project in the elevator';
+      const projects = store.floors.some((f) => !f.operations);
+      $('project-meta').textContent = projects ? '🛗 Take the elevator to a floor' : '🛗 No floors yet — add a project in the elevator';
       // Where to go next, so it shows even with the floor details turned off.
       $('project-meta').classList.add('lobby');
-      ctx.world().setProjectName(store.floors.length ? 'Pick a floor' : 'Lobby');
+      ctx.world().setProjectName(projects ? 'Pick a floor' : 'Lobby');
       return;
     }
     const n = store.floors.findIndex((f) => f.id === store.floor);
     $('project-meta').classList.remove('lobby');
-    $('project-name').textContent = `🏢 ${p.name}`;
-    $('project-meta').textContent = [n >= 0 && `🛗 floor ${n + 1} of ${store.floors.length}`, p.branch && `⎇ ${p.branch}`, p.dir, `default: ${providerLabel(p.defaultProvider, p)}`].filter(Boolean).join(' · ');
+    const operations = !!store.floors[n]?.operations;
+    $('project-name').textContent = `${operations ? OPERATIONS_ICON : '🏢'} ${p.name}`;
+    $('project-meta').textContent = [n >= 0 && `🛗 floor ${n + 1} of ${store.floors.length}`, operations ? "the office's own floor" : p.branch && `⎇ ${p.branch}`, p.dir, `default: ${providerLabel(p.defaultProvider, p)}`].filter(Boolean).join(' · ');
     ctx.world().setProjectName(p.name);
   }
   store.on('floors', renderProject);

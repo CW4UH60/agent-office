@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { QUEUE_AGENT_DISALLOWED_TOOLS, stationBrief } from '../src/server/stations.js';
+import { QUEUE_AGENT_DISALLOWED_TOOLS, nameStationAgents, stationBrief, stationName } from '../src/server/stations.js';
+import { glabText, mrWords } from '../src/shared/forge-words.js';
+import { PROMPTS } from '../src/shared/prompts.js';
+import type { WorkerInfo } from '../src/shared/protocol.js';
 import type { StationKind } from '../src/shared/layout.js';
 
 const KINDS: StationKind[] = ['issues', 'pulls', 'queue'];
@@ -47,4 +50,16 @@ test('the issues and PR agents keep their jobs, and may still be asked for somet
 
 test('the queue agent is launched without the file-editing tools', () => {
   assert.deepEqual(QUEUE_AGENT_DISALLOWED_TOOLS, ['Edit', 'Write', 'NotebookEdit']);
+});
+
+test('on a GitLab floor the PR agent is the MR agent: its name, its brief, and one hired before', () => {
+  const gitlab = { text: (id: keyof typeof PROMPTS) => glabText(PROMPTS[id].text), agent: () => undefined, words: mrWords };
+  assert.equal(stationName('pulls'), 'PR agent');
+  assert.equal(stationName('pulls', gitlab), 'MR agent');
+  assert.equal(stationName('issues', gitlab), 'Issues agent');
+  assert.match(stationBrief('pulls', gitlab), /You're the MR agent/);
+  const at = (deskId: string, name: string, kind = 'agent') => ({ deskId, name, kind }) as WorkerInfo;
+  const workers = [at('station-pulls', 'PR agent'), at('station-queue', 'Queue agent'), at('desk-1', 'PR agent')];
+  nameStationAgents(workers, gitlab);
+  assert.deepEqual(workers.map((w) => w.name), ['MR agent', 'Queue agent', 'PR agent']);
 });

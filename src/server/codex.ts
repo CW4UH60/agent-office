@@ -185,3 +185,32 @@ process.stdin.on('end', async () => {
   } catch { finish(false); }
 });
 `;
+
+/**
+ * Codex at work: its status line ("• Working (3s • esc to interrupt)") a little above its input box.
+ * A prompt takes both away, and a transcript has a footer of its own.
+ */
+export function codexBusy(rows: string[]): boolean {
+  if (/\bq close\b|\bto scroll\b/.test(rows.slice(-3).join('\n'))) return false;
+  const box = rows.map((r) => /^›(?! \d\. )/.test(r)).lastIndexOf(true);
+  return box >= 0 && rows.length - box <= 8 && rows.slice(Math.max(0, box - 6), box).some((r) => /^[•◦] .*\(.*\besc to interrupt\)/.test(r));
+}
+
+/** How far below its "usage limit" message Codex's own prompt box and footer reach, at most. */
+const SPENT_TAIL = 14;
+
+/**
+ * Codex out of usage: its turn ends with "You've hit your usage limit … try again at <when>." and
+ * no Stop hook, so its desk would say "working" for days. The message has to be the last thing it
+ * printed (only its prompt box below it), and to start its own line, as its output never does when
+ * it's quoting one (a tool's output is indented under a mark).
+ */
+export function codexSpent(rows: string[]): { row: number; says: string } | undefined {
+  for (let row = rows.length - 1; row >= 0; row--) {
+    if (!/^\s{0,2}(?:[■●▌!⚠✗]\s)?You.ve hit your usage limit\b/.test(rows[row])) continue;
+    if (rows.slice(row + 1).filter((r) => r.trim()).length > SPENT_TAIL) return undefined;
+    const when = /try again at ([^.]{3,40})\./.exec(rows.slice(row, row + 4).join(' ').replace(/\s+/g, ' '))?.[1];
+    return { row, says: when ? `Out of Codex usage until ${when}` : 'Out of Codex usage: open the terminal to see when it starts over' };
+  }
+  return undefined;
+}

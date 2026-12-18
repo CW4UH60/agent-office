@@ -4,6 +4,7 @@
 // following its tool calls one by one; Claude Code's own hook is built from the same steps (see
 // providers/claude.ts). OpenCode's plugin reports statuses instead (see providers/opencode.ts).
 import { toolAction } from '../../shared/actions.js';
+import { bossHere } from '../../shared/ranks.js';
 import type { Worker, WorkerHandle } from './types.js';
 import { truncate } from './util.js';
 
@@ -16,6 +17,14 @@ const ASKS = /(?:^|[._])(?:AskUserQuestion|ask_user_question|request_user_input)
 /** In the middle of a turn: working, or asking something (not stuck on a trust or login screen). */
 export function midTurn({ info, bootBlocked }: Pick<Worker, 'info' | 'bootBlocked'>): boolean {
   return info.kind === 'agent' && (info.status === 'working' || (info.status === 'needs_input' && !bootBlocked));
+}
+
+/**
+ * A worker that finished its turn but isn't waiting on any person: one at the meeting table is
+ * waiting on the meeting, and one whose boss is still here (see shared/ranks.ts) on that boss.
+ */
+export function waitsOnNobody(info: Worker['info'], here: (id: string) => boolean): boolean {
+  return !!info.meeting || bossHere(info, here);
 }
 
 /** A lifecycle hook event as a provider's normalizer compacts it. */
@@ -39,7 +48,7 @@ export interface ToolTracker {
   clear(): void;
   started(tool: string | undefined, toolUseId: string | undefined): void;
   permission(tool: string | undefined): void;
-  finished(toolUseId: string | undefined): void;
+  finished(toolUseId: string | undefined, tool: string | undefined): void;
   /** Some call is waiting on the person. */
   waiting(): boolean;
 }
@@ -75,6 +84,7 @@ export function answered(h: WorkerHandle, now = Date.now()) {
 export function wantsPermission(h: WorkerHandle, what: string) {
   h.info.activity = `Wants permission: ${what}`;
   h.setStatus('needs_input');
+  h.permissionAsked();
 }
 
 /**
@@ -136,7 +146,7 @@ export function reduceLifecycle(h: WorkerHandle, report: LifecycleReport, o: Lif
     case 'PostToolUse':
     case 'PostToolUseFailure':
       if (tools) {
-        tools.finished(report.toolUseId);
+        tools.finished(report.toolUseId, report.tool);
         busy();
       } else answered(h);
       break;

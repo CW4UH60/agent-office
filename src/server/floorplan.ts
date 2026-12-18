@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
 import path from 'node:path';
 import { canLabel, cleanLabel, cleanPlan, rowDesks, signColor, type DeskLabel, type FloorPlan } from '../shared/floorplan.js';
 import { DESK_BY_ID, WING } from '../shared/layout.js';
@@ -72,7 +73,7 @@ export class FloorPlanStore {
 
   private save() {
     try {
-      writeFileSync(this.file, JSON.stringify(this.plan, null, 2), { mode: 0o600 });
+      writeFileAtomic(this.file, JSON.stringify(this.plan, null, 2));
     } catch {
       // disk issues shouldn't take the office down
     }

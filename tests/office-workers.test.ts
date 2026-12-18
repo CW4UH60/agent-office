@@ -12,14 +12,18 @@ import { codexMcpArgs, findWorker, readHireRequest, readHomeRequest, readPrReque
 import { ownPr } from '../src/server/workers/pr.js';
 import { notLeaving } from '../src/server/leave-on-merge.js';
 import type { GhPull, WorkerInfo } from '../src/shared/protocol.js';
+import { mrWords } from '../src/shared/forge-words.js';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'office-workers.js');
 const ENV = { AGENT_OFFICE_HOOK_URL: 'http://127.0.0.1:4455/', AGENT_OFFICE_WORKER_ID: 'w1', AGENT_OFFICE_HOOK_TOKEN: 'tok' };
 const OFFICE = { url: 'http://127.0.0.1:4455', worker: 'w1', token: 'tok' };
 
+/** handleMcp as the test asks it: bin/office-workers.js is plain JavaScript, and its answers are one of two shapes. */
+const mcp = handleMcp as (msg: object, io: object) => Promise<any>;
+
 function worker(id: string, more: Partial<WorkerInfo> = {}): WorkerInfo {
   return {
-    id, kind: 'agent', deskId: 'desk-1', name: id[0].toUpperCase() + id.slice(1), color: '#fff', status: 'done', acked: false, createdBy: 'Ada', createdAt: 0, cols: 80, rows: 24, viewers: [],
+    id, kind: 'agent', deskId: 'desk-1', name: id[0].toUpperCase() + id.slice(1), color: '#fff', status: 'done', acked: false, createdBy: 'Ada', createdAt: 0, cols: 80, rows: 24, viewers: [], viewerIds: [],
     worktree: { path: `.agent-office/worktrees/${id}`, branch: `office/${id}`, base: 'abc' },
     ...more,
   };
@@ -153,28 +157,28 @@ test('the command reads a prompt from stdin, reports refusals and exits non-zero
 
 test('answers MCP: the handshake, its tools, and a call', async () => {
   const io = { env: ENV, fetch: (async () => new Response(JSON.stringify({ results: [{ worker: 'Bolt', went: true, note: 'Deleted it' }] }))) as typeof fetch };
-  const init = await handleMcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } }, io);
+  const init = await mcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } }, io);
   assert.equal(init?.result.protocolVersion, '2025-06-18');
   assert.deepEqual(init?.result.capabilities, { tools: { listChanged: false } });
-  assert.equal((await handleMcp({ jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '1999-01-01' } }, io))?.result.protocolVersion, '2025-11-25');
-  assert.equal(await handleMcp({ jsonrpc: '2.0', method: 'notifications/initialized' }, io), undefined);
-  const tools = await handleMcp({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, io);
-  assert.deepEqual(tools?.result.tools.map((t: { name: string }) => t.name), ['list_workers', 'hire_worker', 'send_home', 'tell_worker', 'link_pr']);
+  assert.equal((await mcp({ jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '1999-01-01' } }, io))?.result.protocolVersion, '2025-11-25');
+  assert.equal(await mcp({ jsonrpc: '2.0', method: 'notifications/initialized' }, io), undefined);
+  const tools = await mcp({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, io);
+  assert.deepEqual(tools?.result.tools.map((t: { name: string }) => t.name), ['list_workers', 'hire_worker', 'send_home', 'tell_worker', 'link_pr', 'hand_off']);
   const linking = { env: ENV, fetch: (async (_url: unknown, init?: RequestInit) => new Response(JSON.stringify({ ok: true, worker: { name: 'Bolt', pr: { number: Number(JSON.parse(String(init?.body)).pr), state: 'open' }, merged: false } }))) as typeof fetch };
-  const linked = await handleMcp({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'link_pr', arguments: { worker: 'Bolt', pr: 7 } } }, linking);
+  const linked = await mcp({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'link_pr', arguments: { worker: 'Bolt', pr: 7 } } }, linking);
   assert.deepEqual(linked?.result, { content: [{ type: 'text', text: 'Bolt: PR #7 open' }] });
-  const call = await handleMcp({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'send_home', arguments: { merged: true } } }, io);
+  const call = await mcp({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'send_home', arguments: { merged: true } } }, io);
   assert.deepEqual(call?.result, { content: [{ type: 'text', text: '✓ Bolt went home — Deleted it' }] });
   // Nobody it named went: the call failed, as far as the model is concerned.
   const nobody = { env: ENV, fetch: (async () => new Response(JSON.stringify({ results: [{ worker: 'Zed', error: 'No worker here is called Zed' }] }))) as typeof fetch };
-  const missed = await handleMcp({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'send_home', arguments: { workers: ['Zed'] } } }, nobody);
+  const missed = await mcp({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'send_home', arguments: { workers: ['Zed'] } } }, nobody);
   assert.equal(missed?.result.isError, true);
   // A failed call is the tool's error, for the model to read; an unknown tool or method is the protocol's.
-  const failed = await handleMcp({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'list_workers' } }, { env: {}, fetch: io.fetch });
+  const failed = await mcp({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'list_workers' } }, { env: {}, fetch: io.fetch });
   assert.equal(failed?.result.isError, true);
   assert.match(failed?.result.content[0].text, /only works inside Agent Office/);
-  assert.equal((await handleMcp({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'fire_everyone' } }, io))?.error.code, -32602);
-  assert.equal((await handleMcp({ jsonrpc: '2.0', id: 7, method: 'resources/list' }, io))?.error.code, -32601);
+  assert.equal((await mcp({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'fire_everyone' } }, io))?.error.code, -32602);
+  assert.equal((await mcp({ jsonrpc: '2.0', id: 7, method: 'resources/list' }, io))?.error.code, -32601);
   for (const t of TOOLS) assert.equal(t.inputSchema.type, 'object', t.name);
 });
 
@@ -197,7 +201,7 @@ test('office-workers mcp serves a real client over stdio, as the worker', async 
   const replies = createInterface({ input: child.stdout! })[Symbol.asyncIterator]();
   const ask = async (msg: object) => {
     child.stdin!.write(`${JSON.stringify(msg)}\n`);
-    return JSON.parse((await replies.next()).value);
+    return JSON.parse((await replies.next()).value as string);
   };
   assert.equal((await ask({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } })).result.serverInfo.name, 'agent-office');
   child.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
@@ -225,6 +229,9 @@ test("a worker's row says where its pull request stands, and whether it would go
   assert.equal(watched.staying, 'still working');
   assert.equal(workerRow(worker('mochi'), view, 'mochi').you, true);
   assert.equal(workerRow(worker('pat', { deskId: 'station-pulls' }), view).board, 'PR agent');
+  // On a GitLab floor, in its words.
+  const gitlab = workerRow(worker('pat', { deskId: 'station-pulls' }), { ...view, words: mrWords });
+  assert.deepEqual([gitlab.board, gitlab.desk], ['MR agent', 'MR board']);
   assert.equal(notLeaving(worker('bolt', { viewers: ['Ada', 'Grace'] })), 'Ada, Grace have its terminal open');
   assert.equal(notLeaving(worker('bolt')), undefined);
 });

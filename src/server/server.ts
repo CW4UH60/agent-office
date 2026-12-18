@@ -15,6 +15,7 @@ import { findPublicDir } from './http/static.js';
 import { requestHandler } from './http/router.js';
 import { routes } from './http/routes/index.js';
 import { startHookServer } from './hooks/server.js';
+import { refreshVisitorScreens } from './visitor-screens.js';
 import { acceptWebSockets } from './ws/upgrade.js';
 
 /** What a test can set about how the office starts: the client bundle it serves, instead of the built one. */
@@ -34,6 +35,8 @@ export async function startServer(cfg: Config, opts: StartOptions = {}) {
   Object.assign(ctx, createServices(ctx));
   Object.assign(ctx, await openFloors(ctx, hookPort));
   Object.assign(ctx, createLateServices(ctx));
+  // Visitors' screens outlive the office: any on an older bin/visitor-screen.js start again on this one.
+  refreshVisitorScreens(ctx);
 
   // --- HTTP ------------------------------------------------------------------------------------
   const handler = requestHandler(ctx, routes);
@@ -65,8 +68,10 @@ export async function startServer(cfg: Config, opts: StartOptions = {}) {
     ctx.themes.stop();
     for (const f of ctx.floors.values()) f.shutdown(keep);
     ctx.building.shutdown(keep);
+    ctx.remotes.shutdown();
     ctx.ledger.flush();
     ctx.limits.close();
+    ctx.codexLimits.close();
     for (const a of ctx.accountLimits.values()) a.reader.close();
     ctx.signins.shutdown();
     for (const c of ctx.clients.values()) c.ws.close();

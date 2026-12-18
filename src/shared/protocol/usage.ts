@@ -63,7 +63,7 @@ export interface UsageState {
   pauseHiring: boolean;
 }
 
-/** One of the Claude plan's usage windows: the 5-hour session, the week, or a model's week. */
+/** One of a plan's usage windows: the 5-hour session, the week, or a model's week. */
 export interface PlanWindow {
   /** e.g. "5h session", "Week", "Fable week". */
   label: string;
@@ -74,8 +74,9 @@ export interface PlanWindow {
 }
 
 /**
- * The Claude plan limits of the account the office's Claude workers run on, as Claude Code's
- * /usage shows them (see server/limits.ts). One account for the whole building.
+ * The plan limits of the account the office's Claude workers run on, as Claude Code's /usage shows
+ * them (see server/limits.ts), or of the one its Codex workers run on, as Codex's /status shows
+ * them (see server/codex-limits.ts).
  */
 export interface PlanLimits {
   /** 'pro', 'max', 'team', 'enterprise'…, when known. */
@@ -84,12 +85,35 @@ export interface PlanLimits {
   windows: PlanWindow[];
   /** When the numbers were read (ms since epoch); 0 before the first read. */
   at: number;
+  /** The provider says the plan's usage is spent: no more work until a window starts over. */
+  blocked?: boolean;
 }
 
+/**
+ * A worker that can't work until its plan has tokens again (see server/out-of-tokens.ts): the office
+ * shows it daydreaming when a short window is spent, and on vacation when it's the week. Or one whose
+ * hirer signed out of the sign-in it runs on: it can't go on until they sign in again.
+ */
+export interface OutOfTokens {
+  /** Daydreaming through a spent 5-hour session; on vacation for a spent week (or anything longer than a day). */
+  away: 'daydream' | 'vacation' | 'signedOut';
+  /** The window that keeps it waiting longest, as the meter names it: "5h session", "Week", "Fable week". For 'signedOut', the sign-in that's gone: "ChatGPT / Codex". */
+  window: string;
+  /** When that window starts over (ms since epoch), when known. */
+  until?: number;
+}
+
+/** The workers on a floor that are out of tokens, by id. */
+export type OutOfTokensState = Record<string, OutOfTokens>;
+
 export type UsageClientMsg =
-  /** Read the Claude plan limits again now, instead of at the next poll. */
+  /** Read the Claude and Codex plan limits again now, instead of at the next poll. */
   | { t: 'limits.refresh' };
 
 export type UsageServerMsg =
   | { t: 'usage'; state: UsageState }
-  | { t: 'limits'; state: PlanLimits };
+  | { t: 'limits'; state: PlanLimits }
+  /** The Codex plan's limits, for the same meter. */
+  | { t: 'codexLimits'; state: PlanLimits }
+  /** Which of your floor's workers are out of tokens changed. */
+  | { t: 'outOfTokens'; workers: OutOfTokensState };

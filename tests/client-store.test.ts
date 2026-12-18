@@ -46,6 +46,8 @@ function floorView(floor: string) {
     ball: {},
     cars: [{ x: 0, z: 0, rotY: 0, speed: 0, steer: 0, driver: 'p-b' }],
     jail: { prisoners: [], bones: 0 },
+    outOfTokens: {},
+    workerAccess: {},
   };
 }
 
@@ -62,6 +64,7 @@ const welcome = () =>
     upgrade: { available: false, phase: 'idle' },
     usage: { total: {}, today: {}, day: 'd', pauseHiring: false },
     limits: { windows: [], at: 1 },
+    codexLimits: { windows: [], at: 1 },
     me: { admin: true },
     notify: {},
     machine: { cpu: 0, cores: 1, memUsed: 0, memTotal: 1, history: [], workers: 1 },
@@ -74,10 +77,10 @@ const welcome = () =>
   });
 
 /** What a floor you arrive on fires, in order. */
-const FLOOR_TOPICS = ['floor', 'project', 'workers', 'issues', 'pulls', 'queue', 'meeting', 'decor', 'floorPlan', 'services', 'dog', 'jukebox', 'whiteboard', 'drawing', 'cabinet', 'cabinetFrame', 'ball', 'cars', 'jail'];
+const FLOOR_TOPICS = ['floor', 'project', 'workers', 'issues', 'pulls', 'queue', 'meeting', 'decor', 'floorPlan', 'services', 'dog', 'jukebox', 'whiteboard', 'drawing', 'cabinet', 'cabinetFrame', 'ball', 'cars', 'jail', 'workerAccess'];
 
 /** Every topic, to listen for them all. */
-const TOPICS = ['peers', 'workers', 'issues', 'pulls', 'chat', 'project', 'screens', 'team', 'upgrade', 'services', 'decor', 'floorPlan', 'usage', 'limits', 'queue', 'me', 'accounts', 'signins', 'notify', 'machine', 'floors', 'floor', 'projectsDir', 'repos', 'dog', 'jukebox', 'sky', 'theme', 'map', 'leaveOnMerge', 'whiteboard', 'drawing', 'cabinet', 'cabinetFrame', 'meeting', 'prompts', 'ball', 'cars', 'jail'] as const;
+const TOPICS = ['peers', 'workers', 'issues', 'pulls', 'chat', 'project', 'screens', 'team', 'upgrade', 'services', 'decor', 'floorPlan', 'usage', 'limits', 'queue', 'me', 'accounts', 'signins', 'notify', 'machine', 'floors', 'floor', 'projectsDir', 'repos', 'dog', 'jukebox', 'sky', 'theme', 'map', 'leaveOnMerge', 'whiteboard', 'drawing', 'cabinet', 'cabinetFrame', 'meeting', 'prompts', 'ball', 'cars', 'jail', 'workerAccess'] as const;
 
 /** Every message the store takes in (and one it doesn't), and the topics it fires, in the order it has always fired them. */
 const RUN: [ServerMsg, string[]][] = [
@@ -113,6 +116,10 @@ const RUN: [ServerMsg, string[]][] = [
   [msg({ t: 'wb.people', people: ['p-a'] }), ['drawing']],
   [msg({ t: 'usage', state: {} }), ['usage']],
   [msg({ t: 'limits', state: {} }), ['limits']],
+  [msg({ t: 'codexLimits', state: {} }), ['limits']],
+  [msg({ t: 'outOfTokens', workers: {} }), ['workers']],
+  [msg({ t: 'workerAccess', workers: {} }), ['workerAccess']],
+  [msg({ t: 'accessCode', made: 1 }), ['workerAccess']],
   [msg({ t: 'queue', state: { tasks: [], maxWorkers: 1 } }), ['queue']],
   [msg({ t: 'meeting', state: { current: null, past: [] } }), ['meeting']],
   [msg({ t: 'notify', state: {} }), ['notify']],
@@ -225,7 +232,7 @@ test('what the browser remembers keeps its keys and shapes', () => {
 
 test("the store's keys are its state, as window.__office shows them", () => {
   // As the office had them before its store was split into slices: methods and the slices aren't among them.
-  assert.deepEqual(Object.keys(store).sort(), ['accounts', 'ball', 'cabinet', 'cabinetFrame', 'cars', 'carsAt', 'chat', 'clock', 'decor', 'dog', 'dogStart', 'drawing', 'floor', 'floorPlan', 'floors', 'ice', 'invites', 'issues', 'jail', 'jukebox', 'leaveOnMerge', 'limits', 'machine', 'map', 'me', 'meeting', 'notify', 'peers', 'profile', 'project', 'projectsDir', 'prompts', 'pulls', 'queue', 'repos', 'screens', 'services', 'signins', 'sky', 'subs', 'team', 'theme', 'upgrade', 'usage', 'whiteboard', 'workers', 'you']);
+  assert.deepEqual(Object.keys(store).sort(), ['accounts', 'ball', 'cabinet', 'cabinetFrame', 'cars', 'carsAt', 'chat', 'clock', 'codexLimits', 'decor', 'dog', 'dogStart', 'drawing', 'floor', 'floorPlan', 'floors', 'handoffs', 'ice', 'invites', 'issues', 'jail', 'jukebox', 'keys', 'leaveOnMerge', 'limits', 'machine', 'map', 'me', 'meeting', 'notify', 'outOfTokens', 'peers', 'profile', 'project', 'projectsDir', 'prompts', 'pulls', 'queue', 'repos', 'screens', 'secrets', 'services', 'signins', 'sky', 'subs', 'team', 'theme', 'upgrade', 'usage', 'visitorCode', 'whiteboard', 'workerAccess', 'workers', 'you']);
 });
 
 test('a new store starts every field where it always has', async () => {
@@ -243,13 +250,13 @@ test('a new store starts every field where it always has', async () => {
       ice: [], chat: [], invites: false, queue: { tasks: [], maxWorkers: 0 }, me: { admin: false },
       upgrade: { available: false, phase: 'idle' },
       usage: { total: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0, calls: 0 }, today: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0, calls: 0 }, day: '', pauseHiring: false },
-      limits: { windows: [], at: 0 }, notify: {}, machine: { cpu: 0, cores: 0, memUsed: 0, memTotal: 0, history: [], workers: 0 },
-      sky: null, theme: { pick: 'auto', active: null }, prompts: { custom: {} }, leaveOnMerge: { on: false }, map: { pick: 'office', custom: [] },
+      limits: { windows: [], at: 0 }, codexLimits: { windows: [], at: 0 }, notify: {}, machine: { cpu: 0, cores: 0, memUsed: 0, memTotal: 0, history: [], workers: 0 },
+      sky: null, theme: { pick: 'auto', active: null }, prompts: { custom: {} }, leaveOnMerge: { on: false }, handoffs: { rules: [], trust: [], pending: [], people: [] }, map: { pick: 'office', custom: [] },
       meeting: { current: null, past: [] }, decor: [], floorPlan: EMPTY_PLAN, services: { items: [], port: 4600 },
       dog: null, dogStart: 0, jukebox: { on: false, track: JUKEBOX_TUNES[0].id, startedAt: 0, elapsed: 0, since: 0 }, clock: '<undefined>',
       whiteboard: [], drawing: [], cabinet: { player: null, scores: [] }, cabinetFrame: null, ball: {},
       cars: parked(), carsAt: [], jail: { prisoners: [], bones: 0 },
-      team: null, accounts: null, signins: null,
+      team: null, accounts: null, signins: null, secrets: null, keys: null, outOfTokens: {}, workerAccess: {}, visitorCode: {},
     },
   );
 });
@@ -263,7 +270,7 @@ test('every slice in state/slices is registered, once', async () => {
   for (const f of readdirSync(dir).filter((f) => f.endsWith('.ts') && f !== 'index.ts')) {
     const exported = Object.values(await import(pathToFileURL(path.join(dir, f)).href));
     assert.ok(exported.length, `${f} exports its slice`);
-    slices.push(...exported);
+    slices.push(...(exported as typeof slices));
   }
   for (const s of slices) assert.equal(SLICES.filter((x) => x === s).length, 1, `a slice of ${Object.keys(s as object).join('/')} is registered once`);
   assert.equal(SLICES.length, slices.length);

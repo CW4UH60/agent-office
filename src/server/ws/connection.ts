@@ -9,6 +9,8 @@ import type { Ctx } from '../office/context.js';
 import { newClient } from '../office/client.js';
 import { COLOR_RE, spotFrom, str } from '../office/input.js';
 import { floorView, roofView, screensOf } from '../office/views.js';
+import { handoffsView } from '../office/handoffs.js';
+import { hasProjects } from '../operations.js';
 import { dispatch } from './dispatch.js';
 import { features } from './handlers/index.js';
 import { mapNews } from './handlers/settings.js';
@@ -26,7 +28,7 @@ export function onConnection(ctx: Ctx, ws: WebSocket, url: URL, session: Session
   // Their floor's gone since (taken off the building, or its checkout deleted): up to the roof instead.
   const gone = !!wanted && wanted !== ROOF && !floors.has(wanted);
   // Up on the roof, as long as there's a building under it.
-  const onRoof = (wanted === ROOF || gone) && floors.size > 0;
+  const onRoof = (wanted === ROOF && floors.size > 0) || (gone && hasProjects(ctx));
   const floor = onRoof ? undefined : arrivalFloor(wanted);
   // Back where they were standing on it too; anywhere else, they arrive by elevator.
   const back = !gone && wanted !== null && (onRoof || floor?.id === wanted);
@@ -75,6 +77,7 @@ export function onConnection(ctx: Ctx, ws: WebSocket, url: URL, session: Session
     upgrade: upgrader.state,
     usage: ledger.state(),
     limits: limitsOf(client).state,
+    codexLimits: ctx.codexLimits.state,
     me,
     notify: webhook.state(),
     machine: machine.state(),
@@ -83,6 +86,7 @@ export function onConnection(ctx: Ctx, ws: WebSocket, url: URL, session: Session
     map: maps.state(),
     prompts: prompts.state(),
     leaveOnMerge: leaveOnMerge.state(),
+    handoffs: handoffsView(ctx, client),
     ...(onRoof ? roofView(ctx) : floorView(ctx, floor)),
   });
   screensOf(ctx, client, floor);
@@ -95,6 +99,7 @@ export function onConnection(ctx: Ctx, ws: WebSocket, url: URL, session: Session
     floor.workers.wakeAll();
   }
   limitsOf(client).refresh();
+  ctx.codexLimits.refresh();
   if (account) {
     sendTo(client, { t: 'signins', state: signins.state(account.id) });
     void signins.look(account.id);

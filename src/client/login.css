@@ -28,3 +28,10 @@ a { color: var(--ink); font-weight: 800; }
 label + label { margin-top: 12px; }
 .note { text-align: left; color: var(--muted); font-size: 13px; margin: 8px 0 0; }
 .role { display: inline-block; background: #fff3c4; border: 2px solid var(--border); border-radius: 999px; padding: 0 8px; font-size: 13px; font-weight: 800; }
+/* Going on as who Cloudflare says you are (login.ts), and the quieter ways in under it. */
+.go { display: block; padding: 12px; font-size: 16px; text-decoration: none; border: 3px solid var(--border); border-radius: 12px; background: var(--accent); box-shadow: 0 4px 0 var(--border); }
+.go:active { transform: translateY(3px); box-shadow: 0 1px 0 var(--border); }
+.go:focus-visible, .alt a:focus-visible, .link:focus-visible { outline: 3px solid var(--border); outline-offset: 3px; }
+.alt { margin: 14px 0 0; font-size: 14px; }
+.sub { overflow-wrap: anywhere; }
+button.link, button.link:active { width: auto; margin: 0; padding: 0; font: inherit; font-weight: 800; color: var(--ink); text-decoration: underline; background: none; border: 0; border-radius: 0; box-shadow: none; transform: none; }

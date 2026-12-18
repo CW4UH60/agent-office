@@ -92,10 +92,10 @@ test('Pi worker launches, authenticates hooks, resumes its own session, and rest
     const manager = new WorkerManager(root, data, command, [], { url: 'http://127.0.0.1:1', token: '' }, events, new Ledger(data, { pauseHiring: false }, () => {}, () => {}));
     managers.push(manager);
     (manager as unknown as { host: { spawn(opts: SpawnOpts): Pty } }).host = {
-      spawn(opts) {
+      spawn(opts: SpawnOpts) {
         const launch: { opts: SpawnOpts; exit?: (event: PtyExit) => void } = { opts };
         launches.push(launch);
-        return { pid: 123, write() {}, resize() {}, kill() { launch.exit?.({ exitCode: 0 }); }, onData() {}, onExit(cb) { launch.exit = cb; } };
+        return { pid: 123, write() {}, resize() {}, kill() { launch.exit?.({ exitCode: 0 }); }, onData() {}, onExit(cb: (event: PtyExit) => void) { launch.exit = cb; } };
       },
       stop() {},
       detach() {},

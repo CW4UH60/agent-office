@@ -1,4 +1,5 @@
 import { WebSocket } from 'ws';
+import { mrWords } from '../../shared/forge-words.js';
 import type { Ctx, Messaging, ToastLevel } from './context.js';
 import type { Client } from './client.js';
 import type { Floor } from '../floor.js';
@@ -28,7 +29,8 @@ export function messaging(ctx: Ctx): Messaging {
     }
   };
   const toastFloor = (floor: Floor | undefined, text: string, level: ToastLevel = 'info') => {
-    if (floor) toFloor(floor, { t: 'toast', text, level });
+    // On a floor whose project is on a GitLab, in GitLab's words: "MR !12" (shared/forge-words.ts).
+    if (floor) toFloor(floor, { t: 'toast', text: floor.def.remote ? mrWords(text) : text, level });
   };
   /** To everyone else on the same floor as `c`: nobody on another floor can see them. */
   const toNeighbors = (c: Client, msg: ServerMsg, droppable = false) => {

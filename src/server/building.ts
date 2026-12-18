@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FLOOR_PALETTES, MAX_FLOORS, normalizeRepo, sameRepo } from '../shared/floors.js';
@@ -13,6 +14,9 @@ export interface FloorDef {
   name: string;
   /** owner/name on GitHub. */
   repo?: string;
+  /** Not on GitHub: its address (https://host/group/project), and the identity the office reads it as (remote-floors.ts). */
+  remote?: string;
+  remoteAs?: string;
   dir: string;
   palette: number;
   addedBy: string;
@@ -136,7 +140,7 @@ export class Building {
     }
     this.picked = dir === this.defaultProjectsDir ? undefined : { dir, by, at: Date.now() };
     try {
-      writeFileSync(this.pickedFile, JSON.stringify(this.picked ?? {}, null, 2), { mode: 0o600 });
+      writeFileAtomic(this.pickedFile, JSON.stringify(this.picked ?? {}, null, 2));
     } catch (err) {
       console.error(`agent-office: couldn't save the projects folder: ${(err as Error).message}`);
     }
@@ -247,6 +251,14 @@ export class Building {
     const def = this.newDef(path.basename(abs), this.local.repo, abs, by);
     this.defs.unshift(def);
     this.localId = def.id;
+    this.save();
+    return def;
+  }
+
+  /** A checkout that's already there becomes a floor: a project cloned from somewhere other than GitHub (remote-floors.ts). */
+  place(name: string, dir: string, by: string, from: Pick<FloorDef, 'remote' | 'remoteAs'>): FloorDef {
+    const def = { ...this.newDef(name, undefined, dir, by), ...from };
+    this.defs.push(def);
     this.save();
     return def;
   }
@@ -405,6 +417,7 @@ export class Building {
           id: s.id,
           name: typeof s.name === 'string' && s.name ? s.name.slice(0, 100) : path.basename(s.dir),
           repo: normalizeRepo(s.repo),
+          ...(typeof s.remote === 'string' ? { remote: s.remote, remoteAs: typeof s.remoteAs === 'string' ? s.remoteAs : undefined } : {}),
           dir: s.dir,
           palette: Number.isInteger(s.palette) && (s.palette as number) >= 0 ? (s.palette as number) : 0,
           addedBy: typeof s.addedBy === 'string' ? s.addedBy : '?',
@@ -441,7 +454,7 @@ export class Building {
   private setLocalOff(off: LocalOff | undefined) {
     this.localOff = off;
     try {
-      if (off) writeFileSync(this.localFile, JSON.stringify(off, null, 2), { mode: 0o600 });
+      if (off) writeFileAtomic(this.localFile, JSON.stringify(off, null, 2));
       else rmSync(this.localFile, { force: true });
     } catch (err) {
       console.error(`agent-office: couldn't save ${this.localFile}: ${(err as Error).message}`);
@@ -450,7 +463,7 @@ export class Building {
 
   private save() {
     try {
-      writeFileSync(this.file, JSON.stringify(this.defs, null, 2), { mode: 0o600 });
+      writeFileAtomic(this.file, JSON.stringify(this.defs, null, 2));
     } catch (err) {
       console.error(`agent-office: couldn't save the floors: ${(err as Error).message}`);
     }
@@ -473,7 +486,7 @@ export class Building {
   private saveClones() {
     const saved: SavedClone[] = [...this.cloning.values()].flatMap((p) => (p.run ? [{ ...p.def, pid: p.run.pid, log: p.run.log, owner: p.owner, empty: p.empty }] : []));
     try {
-      if (saved.length) writeFileSync(this.clonesFile, JSON.stringify(saved, null, 2), { mode: 0o600 });
+      if (saved.length) writeFileAtomic(this.clonesFile, JSON.stringify(saved, null, 2));
       else rmSync(this.clonesFile, { force: true });
     } catch (err) {
       console.error(`agent-office: couldn't save ${this.clonesFile}: ${(err as Error).message}`);

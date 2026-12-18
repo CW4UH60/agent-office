@@ -2,9 +2,10 @@
 // /hooks/codex; its usage is read from the root session's rollout (see codex-usage.ts).
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { codexHookArgs, codexModelArgs, normalizeCodexHook, writeCodexHook } from '../codex.js';
+import { codexBusy, codexHookArgs, codexModelArgs, codexSpent, normalizeCodexHook, writeCodexHook } from '../codex.js';
 import { CodexUsageReader } from '../codex-usage.js';
 import { codexMcpArgs } from '../office-workers.js';
+import { promptOpen } from '../workers/answered.js';
 import { reduceLifecycle, type ToolTracker } from '../workers/lifecycle.js';
 import type { WorkerHandle } from '../workers/types.js';
 import type { ProviderAdapter } from './types.js';
@@ -19,6 +20,8 @@ interface CodexState {
   tools: Map<string, string>;
   pending: Set<string>;
   permissionUnknown?: boolean;
+  /** A question it asked without saying which call that is. */
+  questionUnknown?: boolean;
 }
 
 interface CodexSetup {
@@ -31,6 +34,9 @@ function codexHome(cwd: string, env: NodeJS.ProcessEnv): string {
   return path.resolve(cwd, env.CODEX_HOME || path.join(env.HOME || homedir(), '.codex'));
 }
 
+/** Its tools that ask the person something. */
+const ASKS = /(?:^|[.])(?:AskUserQuestion|request_user_input)$/;
+
 /**
  * Codex's hooks never say a question was answered, so its tool calls are followed one by one: one
  * that asks the person something, or wants permission, keeps it needing input until it's over.
@@ -41,12 +47,13 @@ function tracker(s: CodexState): ToolTracker {
       s.tools.clear();
       s.pending.clear();
       s.permissionUnknown = false;
+      s.questionUnknown = false;
     },
     started(tool, toolUseId) {
       if (toolUseId && s.tools.size < 256) s.tools.set(toolUseId, tool ?? '');
-      if (/(?:^|[.])(?:AskUserQuestion|request_user_input)$/.test(tool ?? '')) {
+      if (ASKS.test(tool ?? '')) {
         if (toolUseId) s.pending.add(toolUseId);
-        else s.permissionUnknown = true;
+        else s.questionUnknown = true;
       }
     },
     permission(tool) {
@@ -56,14 +63,16 @@ function tracker(s: CodexState): ToolTracker {
       if (!candidates.length) s.permissionUnknown = true;
       for (const [id] of candidates) s.pending.add(id);
     },
-    finished(toolUseId) {
+    finished(toolUseId, tool) {
+      // Only a question's own end is its answer, whatever else finishes meanwhile.
+      if (ASKS.test(tool ?? '') && !(toolUseId && s.tools.has(toolUseId))) s.questionUnknown = false;
       if (toolUseId) {
         s.tools.delete(toolUseId);
         s.pending.delete(toolUseId);
       }
       if (!s.tools.size) s.permissionUnknown = false;
     },
-    waiting: () => !!(s.pending.size || s.permissionUnknown),
+    waiting: () => !!(s.pending.size || s.permissionUnknown || s.questionUnknown),
   };
 }
 
@@ -100,8 +109,28 @@ export const codex: ProviderAdapter<CodexState, CodexSetup> = {
     tracker(h.state).clear();
     return { args, rotateToken: true };
   },
+  // Hired by an account, it runs on that account's own CODEX_HOME (see signins-codex.ts), which usage.locate reads.
+  signIn: 'codex',
   bootHint: 'Open the terminal: complete login and review Office hooks in /hooks',
   hook: { strictJson: true, handle: codexHook },
+  // Out of usage, its turn ends with no Stop hook, or never starts and fires none at all: that is read off its terminal.
+  screen: {
+    spent: codexSpent,
+    prompt: {
+      open: promptOpen,
+      busy: codexBusy,
+      // The approved command may run on in the background for good, with its PostToolUse still to
+      // come: it's not waited for any more. A question it asked is, until that call is over.
+      answered(s) {
+        s.permissionUnknown = false;
+        for (const id of s.pending) if (!ASKS.test(s.tools.get(id) ?? '')) s.pending.delete(id);
+        return s.pending.size > 0 || !!s.questionUnknown;
+      },
+      reopened(s) {
+        s.permissionUnknown = true;
+      },
+    },
+  },
   usage: {
     persisted: true,
     scanOnExit: true,

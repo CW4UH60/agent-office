@@ -89,6 +89,11 @@ export function installPeers(ctx: Ctx, core: CoreState, parts: Pick<Parts, 'puff
       const peer = store.peers.get(id);
       if (!peer || !store.onMyFloor(peer) || peer.lite) {
         scene.remove(r.person.root);
+        // Their name, what they're doing and what they last said are each a canvas of their own
+        // on the GPU, which taking them out of the scene doesn't free.
+        r.person.root.traverse((o) => {
+          if (o instanceof THREE.Sprite) disposeSprite(o);
+        });
         remotes.delete(id);
       }
     }

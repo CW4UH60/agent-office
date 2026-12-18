@@ -2,11 +2,14 @@ import './queue.css';
 import type { AgentProvider, QueueTask, Usage } from '../../shared/protocol';
 import type { Net } from '../net';
 import { store } from '../state';
-import { h, openModal, timeAgo, STATUS_LABEL } from './dom';
+import { forgeText } from './forge';
+import { h, openModal, timeAgo, toast, STATUS_LABEL } from './dom';
 import { confirmDialog } from './prompt';
 import { providerPicker, providerLabel, providerUsageState, providerWaitingLabel, resolvedProvider, modelBadge } from './provider';
 import { officeFull } from '../../shared/machine';
 import { dictateField } from './dictate';
+import { roleBadge, rolePicker } from './role';
+import { transferPicker } from './queue-transfer';
 
 export interface QueueActions {
   openTerminal(workerId: string): void;
@@ -23,7 +26,7 @@ function taskTitle(t: QueueTask): HTMLElement {
 function outcome(t: QueueTask): string {
   switch (t.outcome) {
     case 'done':
-      return t.pr ? 'finished' : 'finished, no PR found yet';
+      return t.pr ? 'finished' : forgeText('finished, no PR found yet');
     case 'exited':
       return t.error ? `stopped: ${t.error}` : 'stopped before finishing';
     case 'killed':
@@ -54,8 +57,9 @@ export function openQueue(net: Net, actions: QueueActions) {
 
   const ta = h('textarea', { rows: 2, placeholder: 'Describe a task for the next free worker…', 'aria-label': 'New task' }) as HTMLTextAreaElement;
   const provider = providerPicker(store.project, 'queue-provider');
+  const role = rolePicker('queue-role');
   const addBtn = h('button.btn.primary', { type: 'submit' }, 'Add to queue');
-  const form = h('form.queue-add', {}, dictateField(ta), provider.element, addBtn) as HTMLFormElement;
+  const form = h('form.queue-add', {}, dictateField(ta), role.element, provider.element, addBtn) as HTMLFormElement;
   form.noValidate = true;
   const submit = () => {
     const text = ta.value.trim();
@@ -64,7 +68,8 @@ export function openQueue(net: Net, actions: QueueActions) {
       return;
     }
     if (!provider.valid()) return;
-    net.send({ t: 'queue.add', prompt: text, provider: provider.value(), model: provider.model(), effort: provider.effort() });
+    const sent = net.send({ t: 'queue.add', prompt: text, provider: provider.value(), model: provider.model(), effort: provider.effort(), role: role.value() });
+    if (!sent) return void toast('Not connected: the task is still here to add again', 'warn');
     ta.value = '';
   };
   form.addEventListener('submit', (e) => {
@@ -122,6 +127,8 @@ export function openQueue(net: Net, actions: QueueActions) {
       meta.push(`added by ${t.addedBy} ${timeAgo(t.addedAt)}`);
       buttons.push(h('button.btn', { type: 'button', title: 'Move up', 'aria-label': 'Move up', disabled: i === 0, onclick: () => net.send({ t: 'queue.move', taskId: t.id, delta: -1 }) }, '↑'));
       buttons.push(h('button.btn', { type: 'button', title: 'Move down', 'aria-label': 'Move down', disabled: i === queued.length - 1, onclick: () => net.send({ t: 'queue.move', taskId: t.id, delta: 1 }) }, '↓'));
+      const move = transferPicker(net, t);
+      if (move) buttons.push(move);
       buttons.push(h('button.btn', { type: 'button', title: 'Remove from the queue', 'aria-label': 'Remove', onclick: () => net.send({ t: 'queue.remove', taskId: t.id }) }, '✕'));
     } else {
       meta.push(`⚙️ ${providerLabel(t.provider, store.project)}${model}${usageSuffix(t.provider, w?.usage)}`);
@@ -129,11 +136,16 @@ export function openQueue(net: Net, actions: QueueActions) {
       if (t.workerName) meta.push(t.workerName);
       if (t.branch) meta.push(`🌿 ${t.branch}`);
       if (t.finishedAt) meta.push(timeAgo(t.finishedAt));
-      if (t.pr) buttons.push(h('a.btn', { href: t.pr.url, target: '_blank', rel: 'noopener', title: t.pr.title }, `🔀 PR #${t.pr.number}${t.pr.state === 'MERGED' ? ' ✓' : t.pr.state === 'DRAFT' ? ' (draft)' : ''}`));
+      if (t.pr) buttons.push(h('a.btn', { href: t.pr.url, target: '_blank', rel: 'noopener', title: t.pr.title }, forgeText(`🔀 PR #${t.pr.number}${t.pr.state === 'MERGED' ? ' ✓' : t.pr.state === 'DRAFT' ? ' (draft)' : ''}`)));
       if (w) buttons.push(h('button.btn', { type: 'button', onclick: () => actions.openTerminal(w.id) }, '🖥️ Terminal'));
       buttons.push(h('button.btn', { type: 'button', title: 'Put it back on the queue', onclick: () => net.send({ t: 'queue.retry', taskId: t.id }) }, '↻ Requeue'));
+      const move = transferPicker(net, t);
+      if (move) buttons.push(move);
       buttons.push(h('button.btn', { type: 'button', title: 'Forget it', 'aria-label': 'Remove', onclick: () => net.send({ t: 'queue.remove', taskId: t.id }) }, '✕'));
     }
+    // The job it goes to, first on the line under its title (the title is cut short when it's long).
+    const job = t.matching ? '✨ Matching a job…' : roleBadge(t.role);
+    if (job) meta.unshift(job);
     return h(
       'li',
       { class: t.status },
@@ -147,7 +159,15 @@ export function openQueue(net: Net, actions: QueueActions) {
   const list = h('div');
   body.append(form, list);
 
+  let deferred = false;
   const render = () => {
+    // Re-rendering under an open 🛗 picker would close it: once it's let go of, it catches up.
+    const picking = document.activeElement;
+    if (picking instanceof HTMLSelectElement && picking.classList.contains('queue-transfer') && list.contains(picking)) {
+      if (!deferred) picking.addEventListener('blur', () => ((deferred = false), render()), { once: true });
+      deferred = true;
+      return;
+    }
     const q = store.queue;
     limitValue.textContent = q.maxWorkers === 0 ? 'Paused' : String(q.maxWorkers);
     minus.toggleAttribute('disabled', q.maxWorkers <= 0);
@@ -163,7 +183,7 @@ export function openQueue(net: Net, actions: QueueActions) {
         h('b', {}, 'Add to queue'),
         ' on an issue. Whenever a desk is free and fewer than ',
         h('b', {}, q.maxWorkers === 0 ? '0' : String(q.maxWorkers)),
-        " of its tasks are running, the next task gets a fresh worker in its own git worktree (workers you hire yourself don't count). Issues are assigned on GitHub when they start, and the pull request is linked when it shows up.",
+        " of its tasks are running, the next task goes to an idle worker with the job it calls for, or gets a fresh one in its own git worktree, hired for that job (a 🗂️ project manager breaks a big task into chunks and hires a worker for each) (workers you hire yourself don't count). Issues are assigned on GitHub when they start, and the pull request is linked when it shows up.",
       ),
       queued.length && officeFull(m)
         ? h('p.note', {}, `⏸ The office is at its limit of ${m.limit} worker${m.limit === 1 ? '' : 's'}, so the next task waits until one goes home. A queue worker that's finished goes home by itself to make room.`)
@@ -184,7 +204,7 @@ export function openQueue(net: Net, actions: QueueActions) {
     full = k;
     render();
   };
-  const unsubs = [store.on('queue', render), store.on('workers', render), store.on('issues', render), store.on('machine', machineChanged)];
+  const unsubs = [store.on('queue', render), store.on('workers', render), store.on('issues', render), store.on('floors', render), store.on('machine', machineChanged)];
   const tick = setInterval(render, 30_000);
   const modal = openModal(el, {
     doing: '📥 at the queue',

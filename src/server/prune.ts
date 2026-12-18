@@ -31,13 +31,19 @@ interface SavedWorker {
 
 /** The workers an office keeps in a project's .agent-office/workers.json; none when it has no office there. */
 function savedWorkers(dir: string): SavedWorker[] {
+  const file = path.join(dir, '.agent-office', 'workers.json');
+  if (!existsSync(file)) return [];
+  // There but unreadable isn't "no workers": every worker's worktree would look like a leftover.
   try {
-    const saved = JSON.parse(readFileSync(path.join(dir, '.agent-office', 'workers.json'), 'utf8'));
-    return Array.isArray(saved) ? saved : [];
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    if (Array.isArray(saved)) return saved;
   } catch {
-    return [];
+    // said below
   }
+  throw new Unreadable(`${file} can't be read, so there's no telling which worktrees are a worker's. Nothing was removed.`);
 }
+
+class Unreadable extends Error {}
 
 /**
  * What's left in a workspace folder (a worker across repositories): 'empty' when it's only the brief
@@ -57,6 +63,16 @@ function workspaceLeft(abs: string): 'empty' | string[] | undefined {
 
 /** `agent-office prune`: exits 0 when done, 1 when the dir is not a git repo, 2 for a usage error. */
 export async function prune(argv: string[]): Promise<number> {
+  try {
+    return await pruneIn(argv);
+  } catch (err) {
+    if (!(err instanceof Unreadable)) throw err;
+    console.error(`agent-office prune: ${err.message}`);
+    return 1;
+  }
+}
+
+async function pruneIn(argv: string[]): Promise<number> {
   let dir = process.cwd();
   let dryRun = false;
   let force = false;

@@ -3,7 +3,7 @@
 
 import type { CloneProgress } from './protocol.js';
 
-/** The most floors a building has. */
+/** The most project floors a building has. */
 export const MAX_FLOORS = 16;
 
 /** How a floor looks: its walls, their trim, and its planks. */
@@ -31,7 +31,23 @@ export const FLOOR_PALETTES: FloorPalette[] = [
   { name: 'Teal', wall: '#e1f7f6', trim: '#1a9a9a', floor: '#c3e2de', floorAlt: '#b0d7d2', seam: '#92c3bd' },
 ];
 
+/**
+ * The Operations floor: the office's own, for workers who work for the office itself. Every building
+ * has it. Its id is one no project's floor can have (like ROOF), and it isn't one of the building's
+ * projects: see server/operations.ts.
+ */
+export const OPERATIONS = '@operations';
+export const OPERATIONS_NAME = 'Operations';
+export const OPERATIONS_ICON = '🛡️';
+/** Whether a floor is the Operations floor: the server's Floor, or the FloorInfo a browser has of it (whose `operations` says the same). */
+export const isOperationsFloor = (floor: { id: string } | null | undefined): boolean => floor?.id === OPERATIONS;
+
+/** Its own look, which no project's floor is given: it's not in FLOOR_PALETTES, and goes by this number instead. */
+export const OPERATIONS_PALETTE = -1;
+const OPERATIONS_LOOK: FloorPalette = { name: 'Vault', wall: '#e9e6df', trim: '#b8862b', floor: '#77808c', floorAlt: '#6a737f', seam: '#525a65' };
+
 export function floorPalette(i: number): FloorPalette {
+  if (i === OPERATIONS_PALETTE) return OPERATIONS_LOOK;
   return FLOOR_PALETTES[((i % FLOOR_PALETTES.length) + FLOOR_PALETTES.length) % FLOOR_PALETTES.length];
 }
 

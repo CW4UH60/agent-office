@@ -12,11 +12,21 @@ const USAGE = `Usage:
   office-queue add --title "…" [--issue 12] <<'EOF'  add a task, its prompt on stdin (or --prompt "…");
   …the prompt…                                       prints the new task's id
   EOF
-  office-queue remove <id>                           take a waiting task off`;
+                                                     --role <job> gives it to a worker with that job
+                                                     (pm, frontend, backend, qa, devops, docs or
+                                                     general); without it the office reads the task
+                                                     and picks the job, a project manager included
+  office-queue remove <id>                           take a waiting task off
+  office-queue floors                                the building's other floors: id, name, repository
+  office-queue move <id> --floor <floor>             move a waiting or finished task queued on the wrong
+                                                     floor to that floor's queue (its id, name or
+                                                     repository, as office-queue floors shows them)`;
 
 /** A mistake in how the command was called: the usage is shown with it. */
 export class UsageError extends Error {}
 
+/** The jobs a task's worker can be hired for (src/shared/roles.ts), a generalist, or whichever the task calls for. */
+export const ROLES = ['pm', 'frontend', 'backend', 'qa', 'devops', 'docs', 'general', 'auto'];
 const ENV = ['AGENT_OFFICE_HOOK_URL', 'AGENT_OFFICE_WORKER_ID', 'AGENT_OFFICE_HOOK_TOKEN'];
 /** How long the office may take to come back when it's restarting (a dev reload, an upgrade). */
 const RETRY_MS = 6000;
@@ -24,7 +34,8 @@ const TIMEOUT_MS = 15_000;
 
 /**
  * What the command line asks for:
- * { cmd: 'help' } | { cmd: 'list' } | { cmd: 'add', title, issue?, prompt? } | { cmd: 'remove', id }.
+ * { cmd: 'help' } | { cmd: 'list' } | { cmd: 'floors' } | { cmd: 'add', title, issue?, prompt? } | { cmd: 'remove', id }
+ * | { cmd: 'move', id, floor }.
  * @param {string[]} argv the arguments after the command's name
  */
 export function parseArgs(argv) {
@@ -39,14 +50,19 @@ export function parseArgs(argv) {
     if (rest.length !== 1 || rest[0].startsWith('-')) throw new UsageError('remove takes one task id, e.g. office-queue remove 3f9c2a1b7d4e');
     return { cmd: 'remove', id: rest[0] };
   }
+  if (cmd === 'floors') {
+    if (rest.length) throw new UsageError(`floors takes no arguments (got ${rest.join(' ')})`);
+    return { cmd: 'floors' };
+  }
+  if (cmd === 'move' || cmd === 'mv') return parseMove(rest);
   if (cmd !== 'add') throw new UsageError(`Unknown command: ${cmd}`);
-  /** @type {{ cmd: 'add', title?: string, issue?: number, prompt?: string }} */
+  /** @type {{ cmd: 'add', title?: string, issue?: number, prompt?: string, role?: string }} */
   const out = { cmd: 'add' };
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
     const eq = arg.indexOf('=');
     const flag = arg.startsWith('--') && eq > 0 ? arg.slice(0, eq) : arg;
-    if (flag !== '--title' && flag !== '--issue' && flag !== '--prompt') {
+    if (flag !== '--title' && flag !== '--issue' && flag !== '--prompt' && flag !== '--role') {
       throw new UsageError(arg.startsWith('-') ? `Unknown option for add: ${flag}` : `Unexpected argument: ${arg} (quote the title, and give the prompt on stdin or with --prompt)`);
     }
     let value;
@@ -55,6 +71,10 @@ export function parseArgs(argv) {
     else throw new UsageError(`${flag} needs a value`);
     if (flag === '--title') out.title = value.trim();
     else if (flag === '--prompt') out.prompt = value;
+    else if (flag === '--role') {
+      if (!ROLES.includes(value.trim())) throw new UsageError(`--role is one of ${ROLES.join(', ')}`);
+      out.role = value.trim();
+    }
     else {
       const n = /^#?(\d+)$/.exec(value.trim());
       if (!n || Number(n[1]) < 1) throw new UsageError(`--issue takes an issue number, e.g. --issue 12 (got ${value})`);
@@ -63,6 +83,25 @@ export function parseArgs(argv) {
   }
   if (!out.title) throw new UsageError('Give the task a --title, e.g. office-queue add --title "Fix the login redirect"');
   return out;
+}
+
+/** `move <id> --floor <floor>`, or `move <id> <floor>`. */
+function parseMove(rest) {
+  const how = 'move takes a task id and a floor, e.g. office-queue move 3f9c2a1b7d4e --floor acme/web';
+  let floor;
+  const args = [];
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === '--floor' || arg === '--to') {
+      if (i + 1 >= rest.length) throw new UsageError(`${arg} needs a value`);
+      floor = rest[++i];
+    } else if (arg.startsWith('--floor=') || arg.startsWith('--to=')) floor = arg.slice(arg.indexOf('=') + 1);
+    else if (arg.startsWith('-')) throw new UsageError(`Unknown option for move: ${arg}`);
+    else args.push(arg);
+  }
+  if (floor === undefined && args.length === 2) floor = args.pop();
+  if (args.length !== 1 || !floor?.trim()) throw new UsageError(how);
+  return { cmd: 'move', id: args[0], floor: floor.trim() };
 }
 
 /**
@@ -92,7 +131,10 @@ export function buildRequest(cmd, office, prompt) {
   const url = new URL(`${office.url}/office/queue`);
   url.searchParams.set('worker', office.worker);
   const headers = { authorization: `Bearer ${office.token}` };
-  if (cmd.cmd === 'list') return { method: 'GET', url: url.href, headers };
+  if (cmd.cmd === 'list' || cmd.cmd === 'floors') return { method: 'GET', url: url.href, headers };
+  if (cmd.cmd === 'move') {
+    return { method: 'PATCH', url: url.href, headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ task: cmd.id, floor: cmd.floor }) };
+  }
   if (cmd.cmd === 'remove') {
     url.searchParams.set('task', cmd.id);
     return { method: 'DELETE', url: url.href, headers };
@@ -102,7 +144,7 @@ export function buildRequest(cmd, office, prompt) {
   if (!text) {
     throw new UsageError(`The task needs a prompt: pipe it in (office-queue add --title "…" <<'EOF' … EOF) or pass --prompt "…"`);
   }
-  const body = { title: cmd.title, prompt: text, ...(cmd.issue !== undefined ? { issue: cmd.issue } : {}) };
+  const body = { title: cmd.title, prompt: text, ...(cmd.issue !== undefined ? { issue: cmd.issue } : {}), ...(cmd.role !== undefined ? { role: cmd.role } : {}) };
   return { method: 'POST', url: url.href, headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) };
 }
 
@@ -118,13 +160,23 @@ export function formatQueue(view) {
   const status = (t) => (t.status === 'done' && t.outcome && t.outcome !== 'done' ? `done (${t.outcome})` : String(t.status ?? '?'));
   const width = Math.max(...tasks.map((t) => status(t).length));
   for (const t of tasks) {
-    const parts = [`${t.title ?? ''}${t.issue ? ` (issue #${t.issue})` : ''}`];
+    const parts = [`${t.title ?? ''}${t.issue ? ` (issue #${t.issue})` : ''}${t.role ? ` [${t.role}]` : t.matching ? ' [matching a job]' : ''}`];
     if (t.worker) parts.push(`worker ${t.worker}${t.branch ? ` on ${t.branch}` : ''}`);
     if (t.pr) parts.push(`PR #${t.pr.number}${t.pr.state ? ` ${String(t.pr.state).toLowerCase()}` : ''} ${t.pr.url}`);
     if (t.error) parts.push(`error: ${t.error}`);
     lines.push(`${t.id}  ${status(t).padEnd(width)}  ${parts.join(' · ')}`);
   }
   return lines.join('\n');
+}
+
+/**
+ * The building's other floors, one line each, as the office lists them with the queue.
+ * @param {{ floors?: Array<{ id: string, name?: string, repo?: string }> }} view
+ */
+export function formatFloors(view) {
+  const floors = view?.floors ?? [];
+  if (!floors.length) return 'There are no other floors.';
+  return floors.map((f) => `${f.id}  ${f.name ?? ''}${f.repo ? ` · ${f.repo}` : ''}`).join('\n');
 }
 
 /** Why the office turned a request down, in words. */
@@ -200,11 +252,13 @@ export async function main(argv, io = {}) {
       return 1;
     }
     if (cmd.cmd === 'list') out(formatQueue(res.body));
+    else if (cmd.cmd === 'floors') out(formatFloors(res.body));
     else if (cmd.cmd === 'remove') out(`Took ${cmd.id} off the queue.`);
+    else if (cmd.cmd === 'move') out(`Moved “${res.body?.task?.title ?? cmd.id}” (${res.body?.task?.status ?? 'queued'}) to the ${res.body?.floor?.name ?? cmd.floor} floor's queue.`);
     else {
       const task = res.body?.task ?? {};
       out(task.id ?? '');
-      err(`Queued “${task.title ?? cmd.title}” (${task.status ?? 'queued'}${cmd.issue !== undefined ? `, issue #${cmd.issue}` : ''}).`);
+      err(`Queued “${task.title ?? cmd.title}” (${task.status ?? 'queued'}${cmd.issue !== undefined ? `, issue #${cmd.issue}` : ''}${task.role ? `, for a ${task.role} worker` : task.matching ? ', the office is picking the job for it' : ''}).`);
     }
     return 0;
   } catch (e) {

@@ -14,6 +14,7 @@ import { store } from '../../state';
 import { openAccounts } from '../../ui/accounts';
 import { openBoard } from '../../ui/boards';
 import { STATUS_LABEL, toast } from '../../ui/dom';
+import { forgeText } from '../../ui/forge';
 import { paletteOpen, togglePalette, type PaletteEntry } from '../../ui/palette';
 import { openIssue, openPull } from '../../ui/pull';
 import { openServices, serviceUrl } from '../../ui/services';
@@ -75,10 +76,10 @@ export function installPalette(ctx: Ctx, parts: PaletteParts) {
         icon: desk?.station ? STATION_INFO[desk.station].icon : w.kind === 'shell' ? '🐚' : '🧑‍💻',
         kind: 'Worker',
         title: w.name,
-        detail: [w.task?.name, desk?.label, STATUS_LABEL[w.status]].filter(Boolean).join(' · '),
+        detail: [w.task?.name, desk && forgeText(desk.label), STATUS_LABEL[w.status]].filter(Boolean).join(' · '),
         keywords: [w.title, w.worktree?.branch],
         open,
-        walk: desk && spot ? () => walkThen(spot, `${w.name} at ${desk.label}`, open, desk) : undefined,
+        walk: desk && spot ? () => walkThen(spot, `${w.name} at ${forgeText(desk.label)}`, open, desk) : undefined,
       });
     }
 
@@ -101,16 +102,16 @@ export function installPalette(ctx: Ctx, parts: PaletteParts) {
     out.push({ icon: '🔎', kind: 'Action', title: 'Search the chat and every terminal', keywords: ['find'], open: showSearch });
 
     out.push(at('issues', 'the Issues board', { icon: '📌', kind: 'Board', title: 'Issues board', open: () => openBoard('issues', net, actions.boardActions()) }));
-    out.push(at('pulls', 'the PR board', { icon: '🔀', kind: 'Board', title: 'PR board', keywords: ['pull requests'], open: () => openBoard('pulls', net, actions.boardActions()) }));
+    out.push(at('pulls', forgeText('the PR board'), { icon: '🔀', kind: 'Board', title: forgeText('PR board'), keywords: ['pull requests', 'merge requests', 'PRs', 'MRs'], open: () => openBoard('pulls', net, actions.boardActions()) }));
     out.push(at('services', 'the Services board', { icon: '🌐', kind: 'Board', title: 'Services board', detail: 'Web servers the workers are running', open: () => openServices() }));
     out.push(at('whiteboard', 'the whiteboard', { icon: '📝', kind: 'Board', title: 'Whiteboard', open: () => openWhiteboard(net) }));
     out.push(at('meeting', 'the meeting room', { icon: '🤝', kind: 'Board', title: 'Meeting room', keywords: ['call a meeting'], open: () => meeting.showMeeting() }));
 
     for (const pr of store.pulls.items) {
       out.push(
-        at('pulls', 'the PR board', {
+        at('pulls', forgeText('the PR board'), {
           icon: '🔀',
-          kind: 'PR',
+          kind: forgeText('PR'),
           title: `#${pr.number} ${pr.title}`,
           detail: [pr.isDraft ? 'Draft' : pr.state.toLowerCase(), pr.headRefName, pr.author].join(' · '),
           open: () => openPull(pr, net, actions.boardActions()),

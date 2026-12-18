@@ -1,6 +1,7 @@
 import type { GhCheck, GhMergeMethod, GhPull, GhPullDetail } from '../../../shared/protocol';
 import type { Net } from '../../net';
 import { h, openModal } from '../dom';
+import { forgeText } from '../forge';
 import { mergeWaiters } from './api';
 import { MERGE_KEY, mergePref, savePref } from './prefs';
 
@@ -28,7 +29,7 @@ export function mergeStatus(d: GhPullDetail): MergeStatus {
   const pending = d.checks.filter((c) => c.state === 'pending').length;
   if (d.state === 'MERGED') return { icon: '🎉', text: 'Merged.', cls: 'ok', can: false, auto: false };
   if (d.state === 'CLOSED') return { icon: '🗑️', text: 'Closed without merging.', cls: 'muted', can: false, auto: false };
-  if (d.isDraft) return { icon: '📝', text: 'This is still a draft. Mark it ready for review on GitHub before merging.', cls: 'muted', can: false, auto: false };
+  if (d.isDraft) return { icon: '📝', text: forgeText('This is still a draft. Mark it ready for review on GitHub before merging.'), cls: 'muted', can: false, auto: false };
   if (conflicted(d))
     return { icon: '⚠️', text: `This branch has conflicts with ${d.baseRefName} that must be resolved first.`, cls: 'bad', can: false, auto: false };
   if (d.mergeStateStatus === 'BEHIND') return { icon: '⤵️', text: `The branch is behind ${d.baseRefName}, and this repo wants it up to date before merging.`, cls: 'warn', can: true, auto: true };
@@ -38,7 +39,7 @@ export function mergeStatus(d: GhPullDetail): MergeStatus {
   }
   if (failing) return { icon: '❌', text: `${failing} check${failing > 1 ? 's' : ''} failing. It can still be merged.`, cls: 'warn', can: true, auto: false };
   if (pending || d.mergeStateStatus === 'UNSTABLE') return { icon: '🟡', text: 'Checks are still running. It can be merged now, or once they pass.', cls: 'warn', can: true, auto: true };
-  if (d.mergeStateStatus === 'UNKNOWN' || d.mergeable === 'UNKNOWN') return { icon: '⏳', text: 'GitHub is still working out whether this can merge. Refresh in a moment.', cls: 'muted', can: true, auto: false };
+  if (d.mergeStateStatus === 'UNKNOWN' || d.mergeable === 'UNKNOWN') return { icon: '⏳', text: forgeText('GitHub is still working out whether this can merge. Refresh in a moment.'), cls: 'muted', can: true, auto: false };
   return { icon: '✅', text: `Ready to merge: no conflicts with ${d.baseRefName}${d.checks.length ? ' and all checks passed' : ''}.`, cls: 'ok', can: true, auto: false };
 }
 
@@ -90,8 +91,9 @@ export function openMerge(it: GhPull, d: GhPullDetail, net: Net, handToWorker: (
 
   const el = h(
     'div.modal.gh-merge',
-    { role: 'dialog', 'aria-label': `Merge PR #${it.number}` },
-    h('header', {}, h('h2', {}, `🔀 Merge #${it.number}`)),
+    { role: 'dialog', 'aria-label': forgeText(`Merge PR #${it.number}`) },
+    // "Merge #7" here, "Merge MR !7" on a GitLab floor.
+    h('header', {}, h('h2', {}, forgeText(`🔀 Merge PR #${it.number}`).replace('PR ', ''))),
     h(
       'div.body',
       {},
@@ -109,7 +111,12 @@ export function openMerge(it: GhPull, d: GhPullDetail, net: Net, handToWorker: (
   renderMethods();
   if (!st.can) go.disabled = true;
 
-  const modal = openModal(el, { onClose: () => mergeWaiters.delete(it.number) });
+  const modal = openModal(el, { onClose: () => {
+      clearTimeout(timer);
+      mergeWaiters.delete(it.number);
+    },
+  });
+  let timer: number | undefined;
   cancel.addEventListener('click', () => modal.close());
   worker.addEventListener('click', () => {
     modal.close();
@@ -120,9 +127,10 @@ export function openMerge(it: GhPull, d: GhPullDetail, net: Net, handToWorker: (
     busy = true;
     go.disabled = true;
     result.className = 'gh-merge-result';
-    result.replaceChildren(h('span.spinner'), auto.checked && st.auto ? 'Asking GitHub to merge it when ready…' : 'Merging…');
+    result.replaceChildren(h('span.spinner'), auto.checked && st.auto ? forgeText('Asking GitHub to merge it when ready…') : 'Merging…');
     mergeWaiters.set(it.number, (msg) => {
       mergeWaiters.delete(it.number);
+      clearTimeout(timer);
       busy = false;
       if (msg.error) {
         go.disabled = false;
@@ -133,6 +141,14 @@ export function openMerge(it: GhPull, d: GhPullDetail, net: Net, handToWorker: (
       modal.close();
       onMerged();
     });
+    // The office drops messages while it's disconnected, and then no answer comes.
+    timer = window.setTimeout(() => {
+      mergeWaiters.delete(it.number);
+      busy = false;
+      go.disabled = false;
+      result.className = 'gh-merge-result error';
+      result.replaceChildren('No answer from the office. Reload the conversation to see whether it went through before trying again.');
+    }, 45_000);
     net.send({ t: 'gh.merge', number: it.number, method, deleteBranch, auto: auto.checked && st.auto });
   });
   setTimeout(() => (st.can ? go : cancel).focus(), 30);

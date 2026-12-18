@@ -25,6 +25,22 @@
 }
 .outside-now { margin: 0; font-size: 15px; font-weight: 800; }
 
+/* Settings: hand-offs (settings-handoffs.ts), a rule a line with its switch and a bin, and the form for a new one */
+.handoffs { display: flex; flex-direction: column; gap: 6px; }
+.handoff { display: flex; align-items: center; gap: 8px; }
+.handoff-text { flex: 1; min-width: 0; font-size: 14px; font-weight: 700; }
+.handoff.off .handoff-text { opacity: .55; }
+.handoff-form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.handoff-form:empty { display: none; }
+.handoff-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 700; }
+.handoff-form select, .handoff-form input, .handoff-form textarea { font: inherit; padding: 6px 8px; border: 2px solid var(--ink); border-radius: 10px; background: #fff; }
+.handoff-form textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+/* A hand-off waiting for your OK: what another account's worker sent, as plain text, and Accept / Decline */
+.handoff-pending { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 2px dashed var(--ink); border-radius: 10px; font-size: 13px; }
+.handoff-pending code { overflow-wrap: anywhere; }
+.handoff-note { white-space: pre-wrap; overflow-wrap: anywhere; opacity: .85; }
+.handoff-pending .seg { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
 /* Settings: office sounds volume */
 .volume { display: flex; align-items: center; gap: 12px; }
 .volume .btn { flex: none; min-width: 112px; justify-content: center; }

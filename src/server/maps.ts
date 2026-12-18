@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
 import path from 'node:path';
 import type { MapState } from '../shared/protocol.js';
 import { OFFICE_MAP, checkCustomMaps, isMapChoice, planOf, type CustomMap, type MapPlan } from '../shared/maps/index.js';
@@ -112,7 +113,7 @@ export class Maps {
 
   private persist() {
     try {
-      writeFileSync(this.file, JSON.stringify(this.saved ?? {}, null, 2), { mode: 0o600 });
+      writeFileAtomic(this.file, JSON.stringify(this.saved ?? {}, null, 2));
     } catch {
       // disk issues shouldn't take the office down
     }

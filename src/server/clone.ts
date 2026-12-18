@@ -71,6 +71,18 @@ export interface CloneRunOptions {
   changed?: () => void;
   stallMs?: number;
   tickMs?: number;
+  /** Not on GitHub: what clones it instead of `gh repo clone`. */
+  command?: CloneCommand;
+}
+
+/** A clone from somewhere other than GitHub (remote-floors.ts). */
+export interface CloneCommand {
+  file: string;
+  args: string[];
+  /** On top of the office's own environment. */
+  env?: Record<string, string>;
+  /** What the progress calls the other end: gitlab.example.com */
+  site: string;
 }
 
 /** A clone the office is watching, whether it started it or an office before it did. */
@@ -106,19 +118,21 @@ export class CloneRun {
     }
     return new Promise((resolve) => {
       let child: ChildProcess;
+      const cmd = opts.command;
       try {
-        child = spawn('gh', ['repo', 'clone', repo, dest, '--', '--progress'], {
+        child = spawn(cmd?.file ?? 'gh', cmd?.args ?? ['repo', 'clone', repo, dest, '--', '--progress'], {
           cwd: path.dirname(dest),
           detached: GROUPS,
           stdio: ['ignore', fd, fd],
           windowsHide: true,
           // No prompts: nobody would see them. What would have asked says so and fails instead.
-          env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' },
+          env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1', ...cmd?.env },
         });
       } finally {
         closeSync(fd);
       }
-      child.once('error', (err: NodeJS.ErrnoException) => resolve(err.code === 'ENOENT' ? "The GitHub CLI (gh) isn't installed on the office's machine" : `Couldn't run gh: ${err.message}`));
+      const tool = cmd?.file ?? 'gh';
+      child.once('error', (err: NodeJS.ErrnoException) => resolve(err.code === 'ENOENT' ? (cmd ? `${tool} isn't installed on the office's machine` : "The GitHub CLI (gh) isn't installed on the office's machine") : `Couldn't run ${tool}: ${err.message}`));
       child.once('spawn', () => {
         const run = new CloneRun(child.pid!, log, child, opts);
         child.once('exit', (code) => run.end(code));
@@ -174,14 +188,17 @@ export class CloneRun {
     if (size !== this.size) {
       this.size = size;
       this.grewAt = Date.now();
-      const progress = parseProgress(text);
+      // The steps name GitHub; a clone from somewhere else names where it's from.
+      const site = this.opts.command?.site;
+      const parsed = parseProgress(text);
+      const progress = parsed && site ? { ...parsed, step: parsed.step.replace('GitHub', site) } : parsed;
       if (JSON.stringify(progress) !== JSON.stringify(this.progress)) {
         this.progress = progress;
         this.opts.changed?.();
       }
     } else if (Date.now() - this.grewAt > stallMs) {
       const mins = Math.max(1, Math.round(stallMs / 60_000));
-      this.stop(`Cloning stalled: nothing new from GitHub in ${mins} minute${mins === 1 ? '' : 's'}. Try again, or check the office machine's connection`);
+      this.stop(`Cloning stalled: nothing new from ${this.opts.command?.site ?? 'GitHub'} in ${mins} minute${mins === 1 ? '' : 's'}. Try again, or check the office machine's connection`);
     }
   }
 

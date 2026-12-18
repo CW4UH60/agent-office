@@ -5,6 +5,7 @@ import type { Ctx } from '../../office/context.js';
 import { str } from '../../office/input.js';
 import { clientIp, isSecure, readBody, send } from '../util.js';
 import type { Route } from '../router.js';
+import { cloudflareAt } from './cf-access.js';
 
 const TOO_MANY_ATTEMPTS = 'Too many attempts. Try again in a few minutes.';
 
@@ -60,7 +61,8 @@ async function join(ctx: Ctx, req: http.IncomingMessage, res: http.ServerRespons
   const token = str(guess.body.token, 128);
   const invite = accounts.findInvite(token);
   if (!invite) return send(res, 410, { error: 'This invite link has expired or was already used. Ask whoever sent it for a new one.' });
-  auth.recordSuccess(guess.ip);
+  // A look at the invite isn't a sign-in: it mustn't wipe the count of this address's wrong guesses.
+  if (guess.body.peek !== true) auth.recordSuccess(guess.ip);
   if (guess.body.peek === true) return send(res, 200, { name: invite.name, role: invite.role, by: invite.createdBy, project: ctx.officeName });
   const r = await accounts.join(token, str(guess.body.name, 64), str(guess.body.password, 1024));
   if (typeof r === 'string') return send(res, 400, { error: r });
@@ -74,7 +76,7 @@ const claimable = ({ cfg }: Ctx) => !!cfg.claimToken && !cfg.claimed && !!cfg.pa
 
 export const authRoutes = {
   login: { method: 'POST', path: '/api/login', auth: 'public', handle: (ctx, { req, res }) => login(ctx, req, res) },
-  loginOptions: { method: 'GET', path: '/api/login', auth: 'public', handle: (ctx, { res }) => send(res, 200, loginOptions(ctx)) },
+  loginOptions: { method: 'GET', path: '/api/login', auth: 'public', handle: async (ctx, { req, res }) => send(res, 200, { ...loginOptions(ctx), ...(await cloudflareAt(ctx, req)) }) },
   join: { method: 'POST', path: '/api/join', auth: 'public', handle: (ctx, { req, res }) => join(ctx, req, res) },
   claimable: { method: 'GET', path: '/api/claim', auth: 'public', handle: (ctx, { res }) => send(res, 200, { claimable: claimable(ctx) }) },
   claim: {

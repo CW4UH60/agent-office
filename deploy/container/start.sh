@@ -58,7 +58,7 @@ say "sshd is listening on port $SSHD_PORT${AGENT_OFFICE_PUBLIC_HOST:+ (reached a
 
 if [[ ! -x $RUN_HOME/.local/bin/claude ]]; then
   say "installing Claude Code in $RUN_HOME/.local (first start)"
-  "${AS_USER[@]}" bash -c 'curl -fsSL https://claude.ai/install.sh | bash' >/dev/null ||
+  "${AS_USER[@]}" bash -o pipefail -c 'curl -fsSL https://claude.ai/install.sh | bash' >/dev/null ||
     say "couldn't install Claude Code; it's tried again at the next start"
 fi
 "${AS_USER[@]}" mkdir -p $RUN_HOME/workspace

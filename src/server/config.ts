@@ -1,4 +1,5 @@
 import { randomBytes, scryptSync } from 'node:crypto';
+import { writeFileAtomic } from './atomic.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +16,8 @@ export interface Config {
   projectsDir: string;
   /** --projects / AGENT_OFFICE_PROJECTS: picks the projects folder, as ⚙️ Settings in the office does. */
   projects?: string;
+  /** --operations / AGENT_OFFICE_OPERATIONS: the Operations floor's folder, when it isn't to be with the user's other state (see operations-folder.ts). */
+  operations?: string;
   /** Started as `agent-office <dir>`: that checkout is a floor of its own (it's also `dir`). */
   project?: string;
   host: string;
@@ -69,7 +72,7 @@ export interface RTCIceServerLike {
   credential?: string;
 }
 
-const HELP = `agent-office — a 3D office for your team and its ${AGENT_PROVIDERS.filter((p) => p !== 'custom').map((p) => PROVIDER_META[p].name).join(' / ')} workers
+const HELP = `agent-office — a 3D office for your team and its ${AGENT_PROVIDERS.filter((p) => p !== 'custom' && p !== 'visitor').map((p) => PROVIDER_META[p].name).join(' / ')} workers
 
 Usage:
   agent-office [options]
@@ -111,6 +114,9 @@ Options:
       --projects <dir>    Where new floors are cloned, as <dir>/<owner>/<repo>
                           (default ~/agent-office, env AGENT_OFFICE_PROJECTS).
                           Also settable from ⚙️ Settings in the office
+      --operations <dir>  The Operations floor's folder (default under
+                          ~/.local/state/agent-office, or $XDG_STATE_HOME; env
+                          AGENT_OFFICE_OPERATIONS). Changing it moves the folder
   -p, --port <n>          Port to listen on (default 4600, env PORT)
   -H, --host <addr>       Address to bind (default 127.0.0.1: only this machine).
                           0.0.0.0 lets other computers on your network in
@@ -127,7 +133,7 @@ Options:
       --agent <cmd>       Default agent command (default "claude", env AGENT_OFFICE_AGENT)
       --agent-args <str>  Extra args for the configured agent, e.g. "--model opus"
                           Workers can also select Claude Code, OpenCode, Codex, Grok,
-                          Muse or DeepSeek Harness in the UI
+                          Muse, DeepSeek Harness, Pi or Cursor in the UI
       --dsh-profile <n>   DeepSeek Harness profile for its workers, over the ACP
                           server (default "acp", env AGENT_OFFICE_DSH_PROFILE)
       --tls-cert <file>   Serve HTTPS with this certificate (PEM)
@@ -219,6 +225,7 @@ export function loadConfig(argv: string[]): Config {
   let project = '';
   let home = officeHome();
   let homeGiven = !!process.env.AGENT_OFFICE_HOME;
+  let operations = process.env.AGENT_OFFICE_OPERATIONS ? path.resolve(process.env.AGENT_OFFICE_OPERATIONS) : '';
   let projects = process.env.AGENT_OFFICE_PROJECTS ? path.resolve(process.env.AGENT_OFFICE_PROJECTS) : '';
   let port = Number(process.env.PORT) || 4600;
   // Loopback unless asked: an office lets whoever signs in run commands on this machine.
@@ -242,7 +249,7 @@ export function loadConfig(argv: string[]): Config {
   let weather = process.env.AGENT_OFFICE_WEATHER || '';
   let realTimeSky = process.env.AGENT_OFFICE_SKY_CLOCK === 'real';
   const iceServers: RTCIceServerLike[] = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
-  // A container can't take --turn (deploy/container/compose.yaml), so the TURN servers come from the environment too.
+  // A container can't take --turn (deploy/container/start.sh starts the office with fixed arguments), so the TURN servers come from the environment too.
   for (const url of (process.env.AGENT_OFFICE_TURN ?? '').split(/\s+/).filter(Boolean)) iceServers.push(parseTurn(url));
 
   for (let i = 0; i < argv.length; i++) {
@@ -317,6 +324,9 @@ export function loadConfig(argv: string[]): Config {
       case '--projects':
         projects = path.resolve(takeValue(argv, i++, a));
         break;
+      case '--operations':
+        operations = path.resolve(takeValue(argv, i++, a));
+        break;
       case '--city':
         city = takeValue(argv, i++, a);
         break;
@@ -378,7 +388,7 @@ export function loadConfig(argv: string[]): Config {
   } catch {
     // first run
   }
-  const save = () => writeFileSync(cfgPath, JSON.stringify(stored, null, 2), { mode: 0o600 });
+  const save = () => writeFileAtomic(cfgPath, JSON.stringify(stored, null, 2));
   if (!stored.secret) stored.secret = randomBytes(32).toString('hex');
   if (!stored.salt) stored.salt = randomBytes(16).toString('hex');
   const salt = Buffer.from(stored.salt, 'hex');
@@ -429,6 +439,7 @@ export function loadConfig(argv: string[]): Config {
     dataDir,
     projectsDir,
     projects: projects || undefined,
+    operations: operations || undefined,
     project: project || undefined,
     host,
     port,

@@ -1,0 +1,5 @@
+/* Picking a new worker's job (ui/role.ts): a label, the jobs, and a line on what the one picked is good at. */
+.role-pick { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; min-width: 0; }
+.role-pick label.provider-label { margin: 0; }
+.queue-add .role-pick { flex: 1 1 100%; margin: 0; }
+.queue-add .role-pick .provider-note { order: 0; flex: 1 1 160px; }

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Installed at /usr/local/sbin/agent-office-deploy (root:root 0755) by bootstrap-vm.sh.
+# The GitLab runner may run exactly this, with no arguments, via sudo (see /etc/sudoers.d/).
+#
+# It always deploys the protected `main` branch of the GitLab project, never the CI job's own
+# checkout, so a pipeline on another branch can't hand root a different provision.sh.
+# provision.sh prints a one-time claim link that reveals the office password, so its output goes
+# to a root-only log and never to the CI job log.
+set -euo pipefail
+umask 077
+APP_REPO=$(cat /etc/agent-office-deploy/app-repo)   # https://<deploy-token-user>:<token>@gitlab.purser.cloud/agent-office/agent-office.git
+LOG=/var/log/agent-office-deploy.log
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+
+{
+  echo "=== deploy $(date -Is)"
+  git clone --quiet --depth 1 --branch main "$APP_REPO" "$tmp/src"
+  sha=$(git -C "$tmp/src" rev-parse --short HEAD)
+  echo "provision.sh from main@$sha"
+  APP_REPO="$APP_REPO" APP_REF=main bash "$tmp/src/deploy/provision.sh" </dev/null
+} >>"$LOG" 2>&1 || { echo "agent-office-deploy: failed; see $LOG on the VM" >&2; exit 1; }
+
+for _ in $(seq 1 30); do
+  if curl -fsS -o /dev/null http://127.0.0.1:4600/; then
+    echo "agent-office-deploy: main@$sha is up on 127.0.0.1:4600"; exit 0
+  fi
+  sleep 2
+done
+echo "agent-office-deploy: deployed main@$sha but the office didn't answer within 60 s; see 'journalctl -u agent-office'" >&2
+exit 1

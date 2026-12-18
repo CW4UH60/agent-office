@@ -83,8 +83,12 @@ export function openModal(content: HTMLElement, opts: { escCloses?: boolean; onC
   root.append(backdrop);
   let closed = false;
   let byEsc = false;
+  // What had the keyboard (the button that opened this), to hand it back to on closing.
+  const opener = document.activeElement;
+  if (!content.hasAttribute('aria-modal')) content.setAttribute('aria-modal', 'true');
   const onKey = (e: KeyboardEvent) => {
     if (stack[stack.length - 1] !== modal) return;
+    if (e.key === 'Tab') return keepTabInside(content, e);
     if (e.key === 'Escape' && opts.escCloses !== false) {
       // Stop it here so the Esc that closes a terminal isn't also typed into it.
       e.preventDefault();
@@ -106,6 +110,8 @@ export function openModal(content: HTMLElement, opts: { escCloses?: boolean; onC
       const i = stack.indexOf(modal);
       if (i >= 0) stack.splice(i, 1);
       opts.onClose?.(byEsc);
+      // Back to the button that opened it (in the 3D office the game takes the keyboard right after: see input/focus.ts).
+      if (!stack.length && opener instanceof HTMLElement && opener.isConnected && opener.matches('button, a[href]')) opener.focus({ preventScroll: true });
       listeners.forEach((fn) => fn(stack.length > 0));
     },
   };
@@ -117,6 +123,27 @@ export function openModal(content: HTMLElement, opts: { escCloses?: boolean; onC
   stack.push(modal);
   listeners.forEach((fn) => fn(true));
   return modal;
+}
+
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Tab stays in the open window, going round from its last control to its first, instead of walking
+ * off into the page behind it. A terminal and an editor keep Tab for themselves.
+ */
+function keepTabInside(content: HTMLElement, e: KeyboardEvent) {
+  const at = e.target instanceof Element ? e.target : null;
+  if (e.ctrlKey || e.metaKey || e.altKey || at?.closest('.xterm, [contenteditable], .excalidraw')) return;
+  const stops = [...content.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.getClientRects().length > 0 && !el.closest('.xterm'));
+  if (!stops.length) return;
+  const first = stops[0];
+  const last = stops[stops.length - 1];
+  const active = document.activeElement;
+  const outside = !active || !content.contains(active);
+  if (e.shiftKey ? outside || active === first : outside || active === last) {
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+  }
 }
 
 /** The ✕ for a window that didn't bring its own: at the end of its header, or else on its top right corner. */

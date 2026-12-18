@@ -4,7 +4,7 @@ import { bannerText, Fresh, Reminders, REMIND_EVERY, waited, waitKey } from '../
 import type { WorkerInfo, WorkerStatus } from '../src/shared/protocol.js';
 
 function worker(id: string, status: WorkerStatus, more: Partial<WorkerInfo> = {}): WorkerInfo {
-  return { id, kind: 'agent', deskId: `desk-${id}`, name: id, color: '#fff', status, acked: false, createdBy: 'test', createdAt: 0, cols: 80, rows: 24, viewers: [], ...more };
+  return { id, kind: 'agent', deskId: `desk-${id}`, name: id, color: '#fff', status, acked: false, createdBy: 'test', createdAt: 0, cols: 80, rows: 24, viewers: [], viewerIds: [], ...more };
 }
 
 const floor = (...workers: WorkerInfo[]) => new Map(workers.map((w) => [w.id, w]));

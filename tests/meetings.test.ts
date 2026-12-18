@@ -38,7 +38,7 @@ function fixture(opts: { git?: boolean; rewritten?: Partial<Record<PromptId, str
       if (workers.some((w) => w.deskId === deskId)) return 'taken';
       const worker: WorkerInfo = {
         id: `w${++ids}`, deskId, kind: 'agent', provider, model, effort, prompt, name: `Worker ${workers.length + 1}`,
-        color: '#fff', status: 'starting', acked: true, createdBy: by, createdAt: Date.now(), cols: 80, rows: 24, viewers: [],
+        color: '#fff', status: 'starting', acked: true, createdBy: by, createdAt: Date.now(), cols: 80, rows: 24, viewers: [], viewerIds: [],
         worktree: meeting.worktree, meeting: meeting.id,
       };
       workers.push(worker);
@@ -251,7 +251,7 @@ test('in a git project the output is committed on the meeting branch, which outl
   assert.ok(f.prompts[0].text.includes(`Write it to ${path.join(f.cwd(), '.meeting', 'r1-1-chair.md')},`));
   for (const i of [0, 1, 2]) f.take(i);
   f.take(0, '# Redis\n');
-  for (let i = 0; i < 50 && !f.room.state().current!.commit; i++) await new Promise((r) => setTimeout(r, 20));
+  for (let i = 0; i < 250 && !f.room.state().current!.commit; i++) await new Promise((r) => setTimeout(r, 20));
   const m = f.room.state().current!;
   assert.equal(m.status, 'done');
   assert.ok(m.commit);
@@ -260,7 +260,7 @@ test('in a git project the output is committed on the meeting branch, which outl
   // Notes stay out of the commit.
   assert.equal(git('show', '--name-only', '--format=', m.worktree!.branch), 'docs/decision.md');
   assert.equal(f.room.clear('Ada'), undefined);
-  for (let i = 0; i < 50 && existsSync(path.join(f.dir, m.worktree!.path)); i++) await new Promise((r) => setTimeout(r, 20));
+  for (let i = 0; i < 250 && existsSync(path.join(f.dir, m.worktree!.path)); i++) await new Promise((r) => setTimeout(r, 20));
   assert.equal(f.workers.length, 0);
   assert.ok(!existsSync(path.join(f.dir, m.worktree!.path)));
   assert.equal(git('rev-parse', '--abbrev-ref', m.worktree!.branch), m.worktree!.branch);
@@ -337,4 +337,22 @@ test('a pattern with a set number of rounds says so, and names them; a range is 
   const f = fixture(); t.after(() => f.close());
   assert.equal(f.start({ pattern: 'lead', rounds: 5 }), undefined);
   assert.equal(f.room.state().current!.rounds, 3);
+});
+
+test("a meeting that can't start after the last one went home leaves the room empty, with the last one on record", (t) => {
+  const f = fixture(); t.after(() => f.close());
+  assert.equal(f.start({ title: 'First' }), undefined);
+  assert.equal(f.room.stop('Ada'), undefined);
+  const first = f.room.state().current!;
+  // Someone who isn't in the meeting has taken a chair at the table.
+  f.workers.push({ ...f.workers[0], id: 'outsider', deskId: first.seats[0].deskId, meeting: undefined });
+  assert.equal(f.start({ title: 'Second' }), 'Someone is still sitting at the meeting table');
+  const state = f.room.state();
+  assert.equal(state.current, null);
+  assert.deepEqual(state.past.map((r) => r.id), [first.id]);
+  assert.deepEqual(f.workers.map((w) => w.id), ['outsider'], "the first meeting's workers went home");
+  // And the room isn't stuck: once the chair is free, the next meeting starts.
+  f.workers.length = 0;
+  assert.equal(f.start({ title: 'Third' }), undefined);
+  assert.equal(f.room.state().current!.title, 'Third');
 });

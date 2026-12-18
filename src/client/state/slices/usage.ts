@@ -6,6 +6,8 @@ declare module '../store' {
     usage: UsageState;
     /** The Claude plan's 5-hour and weekly limits. */
     limits: PlanLimits;
+    /** The Codex plan's, shown in the same panel. */
+    codexLimits: PlanLimits;
   }
   interface Topics {
     usage: true;
@@ -20,11 +22,13 @@ export const usage: Slice = {
   init(s) {
     s.usage = { total: zeroUsage(), today: zeroUsage(), day: '', pauseHiring: false };
     s.limits = { windows: [], at: 0 };
+    s.codexLimits = { windows: [], at: 0 };
   },
   on: {
     welcome(s, m) {
       s.usage = m.usage;
       s.limits = m.limits;
+      s.codexLimits = m.codexLimits ?? { windows: [], at: 0 };
       return ['usage', 'limits'];
     },
     usage(s, m) {
@@ -33,6 +37,10 @@ export const usage: Slice = {
     },
     limits(s, m) {
       s.limits = m.state;
+      return ['limits'];
+    },
+    codexLimits(s, m) {
+      s.codexLimits = m.state;
       return ['limits'];
     },
   },

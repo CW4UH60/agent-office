@@ -3,7 +3,7 @@ import type { Slice } from '../store';
 
 declare module '../store' {
   interface Store {
-    /** Your own Claude and GitHub sign-ins; only accounts have them. */
+    /** Your own Claude, GitHub and ChatGPT / Codex sign-ins; only accounts have them. */
     signins: SignInsState | null;
   }
   interface Topics {

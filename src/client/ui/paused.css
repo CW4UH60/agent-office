@@ -1,0 +1,2 @@
+/* A worker watching or waiting on something, in a list (see paused.ts): the color of its card's pill. */
+.pill.paused { background: #0f766e; color: #fff; }

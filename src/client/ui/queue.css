@@ -33,6 +33,7 @@
 .queue-meta { font-size: 12px; font-weight: 700; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue-actions { display: flex; gap: 4px; flex: none; }
 .queue-actions .btn { padding: 3px 9px; font-size: 13px; text-decoration: none; color: inherit; }
+.queue-actions select.queue-transfer { width: auto; max-width: 150px; padding: 3px 6px; font-size: 13px; font-weight: 700; }
 .queue-limit { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 800; color: var(--muted); white-space: nowrap; }
 .queue-limit .btn { padding: 1px 9px; font-size: 15px; }
 .queue-limit b { min-width: 58px; text-align: center; color: var(--ink); font-size: 15px; }

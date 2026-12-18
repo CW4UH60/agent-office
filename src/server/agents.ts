@@ -9,12 +9,16 @@ import { AGENT_PROVIDERS, PROVIDER_META, isAgentEffort, providerMeta, providerNa
  */
 export function configuredProvider(command: string): AgentProvider {
   const base = path.basename(command.replaceAll('\\', '/')).toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, '');
-  return AGENT_PROVIDERS.find((p) => PROVIDER_META[p].bin === base) ?? 'custom';
+  return AGENT_PROVIDERS.find((p) => p !== 'visitor' && PROVIDER_META[p].bin === base) ?? 'custom';
 }
 
-/** The providers an office started with `configured` can hire: the ones it knows, and a custom --agent only when that's what it was started with. */
+/**
+ * The providers an office started with `configured` can hire: the ones it knows, and a custom --agent
+ * only when that's what it was started with. Never a visitor: those check in by themselves (see
+ * hooks/office-visitors.ts).
+ */
 export function agentProviders(configured: AgentProvider): AgentProvider[] {
-  return AGENT_PROVIDERS.filter((p) => p !== 'custom' || configured === 'custom');
+  return AGENT_PROVIDERS.filter((p) => p !== 'visitor' && (p !== 'custom' || configured === 'custom'));
 }
 
 /** The command a provider's CLI runs as: the office's --agent when that's this provider, else its own executable. */

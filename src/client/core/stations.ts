@@ -1,5 +1,6 @@
 /** The board agents: what each is for, and the ones waiting by their boards before anyone has asked them anything. */
 import { STATION_AGENT, type StationKind } from '../../shared/layout';
+import { forgeText } from '../ui/forge';
 import { Worker } from '../world/character';
 import type { DeskView } from '../world/types';
 import type { World } from '../world/world';
@@ -12,8 +13,20 @@ export const STATION_INFO: Record<StationKind, { icon: string; offer: string; do
   queue: { icon: '📋', offer: 'Ask me to queue work', does: 'I turn it into tasks for fresh workers', example: 'Queue every open bug issue, most important first' },
 };
 
+/** A board agent's name in the words of the floor you're on: the PR agent is the "MR agent" on a GitLab floor. */
+export const stationName = (kind: StationKind): string => forgeText(STATION_AGENT[kind].name);
+
+/** What it's for, in the words of the floor you're on. */
+export function stationInfo(kind: StationKind): (typeof STATION_INFO)[StationKind] {
+  const info = STATION_INFO[kind];
+  return { icon: info.icon, offer: forgeText(info.offer), does: forgeText(info.does), example: forgeText(info.example) };
+}
+
 /** A board agent waiting by its board before anyone has asked it anything (see buildKiosk), and where. */
 export interface IdleAgent {
+  kind: StationKind;
+  /** The name on its tag. */
+  name: string;
   model: Worker;
   view: DeskView;
 }
@@ -22,14 +35,27 @@ export interface IdleAgent {
 export function idleAgentsIn(w: World): IdleAgent[] {
   return w.plan.stations.map((def) => {
     const kind = def.station!;
-    const agent = STATION_AGENT[kind];
-    const model = new Worker(agent.name, agent.color);
+    const name = stationName(kind);
+    const model = new Worker(name, STATION_AGENT[kind].color);
     model.setStatus('idle', false);
-    model.setTask({ name: STATION_INFO[kind].offer, summary: STATION_INFO[kind].does });
+    const info = stationInfo(kind);
+    model.setTask({ name: info.offer, summary: info.does });
     model.setOutfit(w.plan.agents.outfit === 'peasant' ? 'peasant' : null);
     const view = w.desks.get(def.id)!;
     view.vacancy.children[0].add(model.root);
     noOutline(model.root);
-    return { model, view };
+    return { kind, name, model, view };
   });
+}
+
+/** Names `agents` and what they offer in the words of the floor you're on now: one world's agents wait on every floor on its map. */
+export function nameIdleAgents(agents: readonly IdleAgent[]) {
+  for (const a of agents) {
+    const name = stationName(a.kind);
+    if (a.name === name) continue;
+    const info = stationInfo(a.kind);
+    a.name = name;
+    a.model.setName(name);
+    a.model.setTask({ name: info.offer, summary: info.does });
+  }
 }

@@ -5,7 +5,10 @@ import path from 'node:path';
 import { FAILS_TO_DESPAIR, outputFailed, toolAction } from '../../shared/actions.js';
 import { MCP_READ_ONLY, writeClaudeMcpConfig } from '../office-workers.js';
 import { QUEUE_AGENT_DISALLOWED_TOOLS } from '../stations.js';
+import { ADVISOR_MODEL } from '../workers/advisor.js';
+import { promptOpen } from '../workers/answered.js';
 import { answered, notified, wantsPermission } from '../workers/lifecycle.js';
+import { readPause } from '../workers/pause.js';
 import { shq } from '../workers/process.js';
 import type { WorkerHandle } from '../workers/types.js';
 import { truncate } from '../workers/util.js';
@@ -120,7 +123,8 @@ function noteOutcome(h: WorkerHandle, payload: any, failed: boolean) {
 function claudeHook(h: WorkerHandle, event: string, payload: any): boolean {
   const { info } = h;
   const now = Date.now();
-  if (payload?.session_id && typeof payload.session_id === 'string' && payload.session_id !== info.sessionId) {
+  // It ends up on a command line (--resume <id>), so only what an id looks like: never something that reads as a flag.
+  if (typeof payload?.session_id === 'string' && /^[\w.:][\w.:-]{0,127}$/.test(payload.session_id) && payload.session_id !== info.sessionId) {
     info.sessionId = payload.session_id;
     h.persist();
   }
@@ -132,6 +136,7 @@ function claudeHook(h: WorkerHandle, event: string, payload: any): boolean {
   switch (event) {
     case 'SessionStart':
       if (payload?.source === 'clear') {
+        info.pausedOn = undefined;
         h.clearTask();
         h.failStreak = 0;
       }
@@ -141,6 +146,8 @@ function claudeHook(h: WorkerHandle, event: string, payload: any): boolean {
       }
       break;
     case 'UserPromptSubmit':
+      // Awake again. Cut short (Esc), this turn ends with no Stop to say what's still running.
+      info.pausedOn = undefined;
       h.bootBlocked = false;
       info.action = undefined;
       if (typeof payload?.prompt === 'string') {
@@ -174,7 +181,14 @@ function claudeHook(h: WorkerHandle, event: string, payload: any): boolean {
       notified(h, payload?.notification_type, now);
       break;
     case 'Stop':
-      h.setStatus('done');
+      // Still watching or waiting on something, it isn't finished: it carries on by itself.
+      info.pausedOn = readPause(payload);
+      if (info.status !== 'done') h.setStatus('done');
+      else {
+        // Its terminal said the turn was over first (see screen.progress), but not what it's waiting on.
+        h.emit();
+        h.persist();
+      }
       break;
   }
   return true;
@@ -190,6 +204,17 @@ export function claudeBlocked(text: string, early: boolean): string | undefined 
   return undefined;
 }
 
+/**
+ * Claude at work: its input box between two rules, and "esc to interrupt" in the footer under it.
+ * A transcript or a prompt takes the box away.
+ */
+export function claudeBusy(rows: string[]): boolean {
+  const rules = rows.flatMap((r, i) => (/^─{10,}/.test(r) ? [i] : []));
+  const [top, bottom] = rules.slice(-2);
+  if (bottom === undefined || !/^❯/.test(rows[top + 1] ?? '')) return false;
+  return rows.slice(bottom + 1).some((r) => /(?:^\s*|· )esc to interrupt\b/.test(r));
+}
+
 export const claude: ProviderAdapter<undefined, ClaudeSetup> = {
   id: 'claude',
   scrubEnv: ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_PID', 'CLAUDE_EFFORT'],
@@ -198,7 +223,7 @@ export const claude: ProviderAdapter<undefined, ClaudeSetup> = {
     settings: writeHookSettings(dataDir),
     mcp: mcpScript ? writeClaudeMcpConfig(dataDir, mcpScript) : undefined,
   }),
-  launch({ h: { info }, args, prompt, resumeSessionId, station, setup }) {
+  launch({ h: { info }, args, prompt, resumeSessionId, station, supervisor, setup }) {
     args.unshift('--settings', setup.settings);
     // The office's MCP server: its workers, to list, hire, send home and tell (see office-workers.ts).
     // Ahead of --settings, which ends the list --mcp-config takes.
@@ -206,6 +231,8 @@ export const claude: ProviderAdapter<undefined, ClaudeSetup> = {
     // A model/effort chosen for this worker overrides whatever --agent-args set office-wide.
     if (info.model) args.push('--model', info.model);
     if (info.effort) args.push('--effort', info.effort);
+    // A supervisor consults a stronger model as it plans and checks its team's work (see workers/advisor.ts).
+    if (supervisor) args.push('--advisor', ADVISOR_MODEL);
     // The queue agent only ever adds to the queue: without these it can't touch the checkout's files.
     if (station === 'queue') args.push('--disallowedTools', ...QUEUE_AGENT_DISALLOWED_TOOLS);
     if (resumeSessionId) args.push('--resume', resumeSessionId);
@@ -222,7 +249,7 @@ export const claude: ProviderAdapter<undefined, ClaudeSetup> = {
   hook: { strictJson: false, handle: claudeHook },
   // OSC 9;4 progress (Claude Code emits it): 0 = idle, anything else = busy. Catches Esc-cancel,
   // which fires no Stop hook.
-  screen: { progress: true, blocked: claudeBlocked },
+  screen: { progress: true, blocked: claudeBlocked, prompt: { open: promptOpen, busy: claudeBusy } },
   usage: { transcript: true },
   namesTasks: true,
 };

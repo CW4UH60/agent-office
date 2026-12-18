@@ -4,7 +4,7 @@ import { byUrgency, needingYou, needyFirst, NextUp, waitingInOrder, waitingLabel
 import type { WorkerInfo, WorkerStatus } from '../src/shared/protocol.js';
 
 function worker(id: string, status: WorkerStatus, waitingSince?: number, acked = false, createdAt = 0): WorkerInfo {
-  return { id, kind: 'agent', deskId: `desk-${id}`, name: id, color: '#fff', status, acked, waitingSince, createdBy: 'test', createdAt, cols: 80, rows: 24, viewers: [] };
+  return { id, kind: 'agent', deskId: `desk-${id}`, name: id, color: '#fff', status, acked, waitingSince, createdBy: 'test', createdAt, cols: 80, rows: 24, viewers: [], viewerIds: [] };
 }
 
 test('three workers waiting: N three times visits each of them, the ones that need you first and oldest first, then starts over', () => {

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { Theme, WorkerAction, WorkerStatus, WorkerTask } from '../../../shared/protocol';
 import { isAsleep, type WorkerPr } from '../../../shared/status';
 import { beard, grime, peasantGarb, type Beard, type PeasantGarb } from '../costumes';
-import { disposeSprite, mesh, textSprite, toon, toonUnique } from '../toon';
+import { disposeSprite, mesh, textSprite, toon, toonUnique, type TextOpts } from '../toon';
 import type { WorkerRig } from './rig';
 import { ease, popIn } from './curves';
 import { undress } from './props';
@@ -13,6 +13,8 @@ import { DANCE, groove, type Dancing, type Stage } from './worker-dance';
 import { DEAD, STARVED, bones, crossedEyes, slump } from './worker-jail';
 import { packUp, waddle, type Leaving } from './worker-leave';
 import { dressUp, growBeard, wearGarb } from './worker-dress';
+import { AWAY_BULB, awayProps, type AwayKit } from './worker-away';
+import type { Away } from '../../shared/away';
 
 /** The little Claude worker that sits at a desk. Forward is +z. */
 export class Worker {
@@ -33,12 +35,15 @@ export class Worker {
   private pr: WorkerPr | undefined;
   /** Its worktree was deleted outside the office (WorkerInfo.lost): its bubble says so until it's fixed. */
   private lost = false;
+  /** Out of tokens (see setAway): daydreaming or on vacation, and the cloud or sunglasses that go with it. */
+  private away: Away | undefined;
+  private awayKit: AwayKit | null = null;
   private nameTag: THREE.Sprite | null = null;
   private eyes: THREE.Mesh[] = [];
   private blinkAt = Math.random() * 4;
   status: WorkerStatus = 'starting';
   bouncing = false;
-  /** You're close enough to read its card: it lands the hop it's in and stands still until you walk away. */
+  /** You're close enough to read its card: it lands the hop it's in, stands still until you walk away, and has the card it put away out again (see tuckedLabel: whoever sets it calls drawBubble). */
   held = false;
   private bounceT = 0;
   private spawnT = 0;
@@ -48,7 +53,7 @@ export class Worker {
   private dancing: Dancing | null = null;
   private pupils: THREE.Mesh[] = [];
   private feet: THREE.Mesh[] = [];
-  /** Sent home: the box of its things in its arms, and how far into its waddle it is. */
+  /** Sent home: what it takes with it, and how far into its walk out it is (see worker-leave.ts). */
   private leaving: Leaving | null = null;
   /** On its way out (sent home) or in (called to a meeting): it waddles along instead of standing. */
   walking = false;
@@ -238,13 +243,13 @@ export class Worker {
     return 1 - 0.3 * this.age;
   }
 
-  setName(name: string) {
+  setName(name: string, look: TextOpts = { bg: '#2b2d42', color: '#fffaf3', size: 36, border: '#fffaf3' }) {
     this.label = name;
     if (this.nameTag) {
       this.root.remove(this.nameTag);
       disposeSprite(this.nameTag);
     }
-    this.nameTag = textSprite(name, { bg: '#2b2d42', color: '#fffaf3', size: 36, border: '#fffaf3' });
+    this.nameTag = textSprite(name, look);
     this.nameTag.position.y = 1.55;
     this.root.add(this.nameTag);
   }
@@ -257,7 +262,7 @@ export class Worker {
   }
 
   private paintBulb() {
-    const c = STATUS_BULB[this.status] ?? '#adb5bd';
+    const c = this.away ? AWAY_BULB : (STATUS_BULB[this.status] ?? '#adb5bd');
     this.bulb.color.set(c);
     this.bulb.emissive.set(c).multiplyScalar(0.7);
   }
@@ -307,37 +312,38 @@ export class Worker {
     this.drawBubble();
   }
 
-  /** Sent home: its light goes out, its face falls, and its things pop into a box in its arms. `farewell` goes over its head. */
-  leave(farewell: string) {
+  /** Its plan is spent, or has tokens again (undefined): it sits daydreaming, or on vacation, and its bubble says until when. */
+  setAway(away: Away | undefined) {
+    this.away = away;
+    if (!this.dancing && !this.leaving && !this.jailed) this.paintBulb();
+    this.drawBubble();
+  }
+
+  /** Sent home, happy to be off and back soon (or `glum`: marched off, its things in a box). `farewell` goes over its head. */
+  leave(farewell: string, glum = false) {
     if (this.leaving) return;
     this.bouncing = false;
     this.cheerT = 0;
     this.bounceT = 0;
     this.twirlT = -1;
-    for (const prop of [this.papers.group, this.globe.group]) prop.visible = false;
+    for (const prop of this.rig.props) prop.visible = false;
     this.armL.position.set(-0.3, 0.55, 0.05);
     this.armR.position.set(0.3, 0.55, 0.05);
     this.feet.forEach((f, i) => f.position.set(i ? 0.12 : -0.12, 0.2, 0.05));
     for (const p of this.pupils) p.position.y = 0.7;
     this.bulb.color.set(STATUS_BULB.exited);
     this.bulb.emissive.set('#000000');
-    if (this.bubble) {
-      this.root.remove(this.bubble);
-      disposeSprite(this.bubble);
-    }
+    this.dropBubble();
     this.bubbleKey = 'leaving';
     this.bubbleIsCard = false;
-    this.bubble = textSprite(farewell, { bg: '#e9ecef', size: 34 });
+    this.bubble = textSprite(farewell, { bg: glum ? '#e9ecef' : '#fff3bf', size: 34 });
     this.root.add(this.bubble);
-    this.leaving = { box: packUp(this.rig), boxT: 0, stride: 0 };
+    this.leaving = packUp(this.rig, glum);
   }
 
   /** On its way out: says something else over its head in place of its farewell (or whatever was over it, before it packed up). */
   say(text: string) {
-    if (this.bubble) {
-      this.root.remove(this.bubble);
-      disposeSprite(this.bubble);
-    }
+    this.dropBubble();
     this.bubbleKey = 'said';
     this.bubbleIsCard = false;
     this.bubble = textSprite(text, { bg: '#e9ecef', size: 34 });
@@ -345,18 +351,20 @@ export class Worker {
     this.root.add(this.bubble);
   }
 
-  private drawBubble() {
+  /** Takes down whatever is over its head. */
+  private dropBubble() {
+    if (this.bubble) disposeSprite(this.bubble.removeFromParent());
+    this.bubble = null;
+  }
+
+  drawBubble() {
     if (this.leaving) return;
-    const { status, bouncing: bounce, task, pr, lost } = this;
-    const { key, draw } = bubbleFor(status, bounce, task, pr, lost);
+    const { status, bouncing: bounce, task, pr, lost, away, held: near } = this;
+    const { key, card, draw } = bubbleFor(status, bounce, task, pr, lost, away, near);
     if (key === this.bubbleKey) return;
     this.bubbleKey = key;
-    if (this.bubble) {
-      this.root.remove(this.bubble);
-      disposeSprite(this.bubble);
-      this.bubble = null;
-    }
-    this.bubbleIsCard = !!task;
+    this.dropBubble();
+    this.bubbleIsCard = card;
     this.bubble = draw();
     if (this.bubble) this.root.add(this.bubble);
   }
@@ -375,14 +383,10 @@ export class Worker {
       this.cheerT = 0;
       this.twirlT = -1;
       this.dancing = null;
-      for (const prop of [this.papers.group, this.globe.group]) prop.visible = false;
+      for (const prop of this.rig.props) prop.visible = false;
       this.bulb.color.set(STATUS_BULB.exited);
       this.bulb.emissive.set('#000000');
-      if (this.bubble) {
-        this.root.remove(this.bubble);
-        disposeSprite(this.bubble);
-        this.bubble = null;
-      }
+      this.dropBubble();
       this.bubbleKey = 'jailed';
       this.fell = Math.random() < 0.5 ? -1 : 1;
     }
@@ -404,10 +408,7 @@ export class Worker {
   /** Mutters something in its cell (only while it's alive). */
   mutter(text: string, seconds = 4) {
     if (!this.jailed || this.jailed.dead) return;
-    if (this.bubble) {
-      this.root.remove(this.bubble);
-      disposeSprite(this.bubble);
-    }
+    this.dropBubble();
     this.bubble = textSprite(text, { bg: '#e9ecef', size: 30 });
     this.bubble.position.y = 1.5;
     this.root.add(this.bubble);
@@ -422,11 +423,7 @@ export class Worker {
     this.blink(dt, dead ? 1 : 1 - 0.55 * thin);
     if (this.mutterT > 0) {
       this.mutterT -= dt;
-      if (this.mutterT <= 0 && this.bubble) {
-        this.root.remove(this.bubble);
-        disposeSprite(this.bubble);
-        this.bubble = null;
-      }
+      if (this.mutterT <= 0) this.dropBubble();
     }
     if (this.nameTag) this.nameTag.position.y = dead ? 0.95 : 1.4;
   }
@@ -440,7 +437,7 @@ export class Worker {
     this.waitT = this.status === 'needs_input' ? this.waitT + dt : 0;
     const tapping = this.status === 'needs_input' && (this.held || this.waitT % WAIT_CYCLE >= WAIT_HOPS);
     // Jump up and down when done / waiting on a human (except while held or tapping), or cheering.
-    if (this.bouncing || this.cheerT > 0) {
+    if ((this.bouncing && !this.away) || this.cheerT > 0) {
       const landAt = Math.ceil(this.bounceT / Math.PI) * Math.PI;
       this.bounceT += dt * 7;
       if ((this.held || tapping) && !this.cheerT && this.bounceT >= landAt) this.bounceT = 0;
@@ -456,7 +453,8 @@ export class Worker {
       this.actionT = 0;
     }
     const act: Act =
-      hopping || (this.bouncing && this.status === 'done') ? 'up'
+      hopping || (this.bouncing && !this.away && this.status === 'done') ? 'up'
+      : this.away ? this.away.pose
       : this.status === 'needs_input' ? 'waiting'
       : this.status === 'working' ? (this.action ?? 'type')
       : 'rest';
@@ -536,6 +534,7 @@ export class Worker {
       this.papers.page.rotation.x = -ease(f) * Math.PI * 1.1;
       this.papers.page.visible = f < 1;
     }
+    this.awayKit = awayProps(this.rig, this.awayKit, this.acts, t);
     if (show(this.globe.group, 'web')) {
       this.globe.group.position.copy(this.spot).y += Math.sin(t * 2) * 0.03;
       this.globe.ball.rotation.y = t * 2.2;
@@ -543,7 +542,7 @@ export class Worker {
     }
   }
 
-  /** Sent home: head hung, the box in its arms, waddling along while `walking`. */
+  /** Sent home: walking out while `walking`, waving (or head hung, the box in its arms). */
   private carry(l: NonNullable<Worker['leaving']>, dt: number, t: number) {
     waddle(this.rig, l, this.walking, dt);
     this.blink(dt);

@@ -1,8 +1,11 @@
-// The floor's task queue: adding, moving and retrying tasks, and how many workers it keeps busy.
+// The floor's task queue: adding, moving and retrying tasks, moving one to another floor, and how many workers it keeps busy.
 import { isAgentEffort, isAgentProvider, type QueueClientMsg } from '../../../shared/protocol.js';
 import { OPEN_CODE_MODEL_MAX } from '../../../shared/providers.js';
+import { isRoleChoice } from '../../../shared/roles.js';
 import { num, str } from '../../office/input.js';
+import { moveQueueTask } from '../../queue-transfer.js';
 import { here } from './common.js';
+import { cantHireAs, guestHire } from '../../workers/hiring.js';
 import type { HandlerMap, ViewPieces } from './types.js';
 
 export const queueView: ViewPieces['queue'] = (_ctx, floor) => floor?.queue.state() ?? { tasks: [], maxWorkers: 0 };
@@ -12,6 +15,8 @@ export const queueHandlers = {
     const who = c.peer.name;
     const floor = here(ctx, c);
     if (!floor) return;
+    const no = cantHireAs(floor.workers.hiring, c.accountId);
+    if (no) return ctx.warn(c, no);
     if (msg.provider !== undefined && (!isAgentProvider(msg.provider) || !floor.project.agentProviders.includes(msg.provider))) {
       ctx.warn(c, 'Unknown agent provider');
       return;
@@ -21,7 +26,7 @@ export const queueHandlers = {
     const effort = isAgentEffort(msg.effort) ? msg.effort : undefined;
     // Its worker runs on the sign-ins of whoever queued it, whenever it gets a desk.
     ctx.withSignIn(c, ctx.claudeFor(msg.provider ?? floor.workers.officeDefault.provider), () => {
-      const err = floor.queue.add(str(msg.prompt, 20000), who, str(msg.title, 200), issue, msg.provider, model, effort, c.accountId);
+      const err = floor.queue.add(str(msg.prompt, 20000), who, str(msg.title, 200), issue, msg.provider, model, effort, c.accountId, isRoleChoice(msg.role) ? msg.role : 'auto', guestHire(c.accountId));
       if (err) ctx.warn(c, err);
       else ctx.toastFloor(floor, `📋 ${who} queued ${issue !== undefined ? `issue #${issue}` : 'a task'}`);
     });
@@ -35,7 +40,17 @@ export const queueHandlers = {
   },
   'queue.retry'(ctx, c, msg) {
     const floor = here(ctx, c);
+    // Back on the queue, it hires again, as whoever queued it.
     if (floor) ctx.warn(c, floor.queue.retry(str(msg.taskId, 32)));
+  },
+  'queue.transfer'(ctx, c, msg) {
+    const who = c.peer.name;
+    const from = here(ctx, c);
+    if (!from) return;
+    const to = ctx.floors.get(str(msg.floor, 64));
+    if (!to) return ctx.warn(c, 'No such floor');
+    const r = moveQueueTask(ctx, from, to, str(msg.taskId, 32), who);
+    if (typeof r === 'string') ctx.warn(c, r);
   },
   'queue.clear'(ctx, c) {
     ctx.floorOf(c)?.queue.clear();

@@ -3,6 +3,7 @@ import { isAgentEffort, isAgentProvider, type MeetingClientMsg, type MeetingRequ
 import { OPEN_CODE_MODEL_MAX } from '../../../shared/providers.js';
 import { str } from '../../office/input.js';
 import { here } from './common.js';
+import { cantHireAs, guestHire } from '../../workers/hiring.js';
 import type { HandlerMap, ViewPieces } from './types.js';
 
 export const meetingView: ViewPieces['meeting'] = (_ctx, floor) => floor?.meetings.state() ?? { current: null, past: [] };
@@ -12,6 +13,9 @@ export const meetingHandlers = {
     const who = c.peer.name;
     const floor = here(ctx, c);
     if (!floor) return;
+    // Before the last meeting's workers are sent home to make room: a meeting hires its workers.
+    const no = cantHireAs(floor.workers.hiring, c.accountId);
+    if (no) return ctx.warn(c, no);
     if (msg.provider !== undefined && (!isAgentProvider(msg.provider) || !floor.project.agentProviders.includes(msg.provider))) {
       ctx.warn(c, 'Unknown agent provider');
       return;
@@ -31,7 +35,7 @@ export const meetingHandlers = {
       model: msg.model === undefined ? undefined : str(msg.model, OPEN_CODE_MODEL_MAX + 1),
       effort: isAgentEffort(msg.effort) ? msg.effort : undefined,
     };
-    ctx.withSignIn(c, ctx.claudeFor(request.provider ?? floor.workers.officeDefault.provider), () => ctx.withFreshBase(c, floor, () => ctx.warn(c, floor.meetings.start(request, who, c.accountId))));
+    ctx.withSignIn(c, ctx.claudeFor(request.provider ?? floor.workers.officeDefault.provider), () => ctx.withFreshBase(c, floor, () => ctx.warn(c, floor.meetings.start(request, who, c.accountId, guestHire(c.accountId)))));
   },
   'meeting.stop'(ctx, c) {
     const who = c.peer.name;

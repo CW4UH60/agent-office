@@ -12,7 +12,7 @@ Or run it from your computer without logging in first: `ssh root@203.0.113.7 'cu
 
 It takes a few minutes the first time:
 
-1. Installs Node.js 22, git, the GitHub CLI and **Claude Code**. Run as root, it creates an `agentoffice` user and runs the office as that user, so workers never run as root.
+1. Installs Node.js 22, git, the GitHub CLI and **Claude Code**. Run as root, it creates an `agentoffice` user and runs the office as that user, so workers never run as root. That user's `npm install -g` goes to `~/.local`, so the other agent CLIs can be installed, and can update themselves, without root.
 2. Clones agent-office into `/opt/agent-office` and runs it under systemd. `Restart=always` brings it back after a crash or a reboot, and `KillMode=process` keeps workers running through a restart. It listens on `127.0.0.1:4600` only. The office keeps its data in `~/agent-office` and clones projects into `~/workspace/<owner>/<repo>`.
 3. Sets up **👥 Invite teammates**. Teammates' SSH keys log in as a separate `office` user that can only forward to the office port: no shell, no other ports.
 4. Offers to sign the GitHub CLI in, if it's running in a terminal.

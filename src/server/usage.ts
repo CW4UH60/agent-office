@@ -1,4 +1,5 @@
-import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
 import path from 'node:path';
 import type { Usage, UsageState } from '../shared/protocol.js';
 
@@ -355,7 +356,7 @@ export class Ledger {
 
   private write() {
     try {
-      writeFileSync(this.file, JSON.stringify({ total: this.total, days: this.days }, null, 2), { mode: 0o600 });
+      writeFileAtomic(this.file, JSON.stringify({ total: this.total, days: this.days }, null, 2));
     } catch {
       // disk issues shouldn't take the office down
     }

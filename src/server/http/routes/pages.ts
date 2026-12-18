@@ -14,8 +14,9 @@ export const pageRoutes = {
     prefix: '/assets/',
     auth: 'public',
     handle(ctx, { res, path: p }) {
+      // Only what's under assets/: /assets/..%2findex.html is a page, which wants a session (and no caching).
       const file = publicFile(ctx.publicDir, p);
-      if (file) return serveFile(res, file, true);
+      if (file?.startsWith(path.join(ctx.publicDir, 'assets') + path.sep)) return serveFile(res, file, true);
       res.writeHead(404).end();
     },
   },

@@ -99,7 +99,7 @@ export class TaskNamer {
 
   private async generate(ctx: TaskContext): Promise<WorkerTask | null> {
     if (!this.enabled) return null;
-    const out = await run(this.claude!, this.env, this.system(), describe(ctx));
+    const out = await askSmallModel(this.claude!, this.env, this.system(), describe(ctx));
     const task = out === null ? null : parse(out);
     if (task) this.fails = 0;
     else if (++this.fails >= FAILS_BEFORE_BACKOFF) {
@@ -126,12 +126,16 @@ function describe(ctx: TaskContext): string {
   return parts.join('\n\n');
 }
 
-function run(claude: string, env: Record<string, string>, system: string, input: string): Promise<string | null> {
+/**
+ * Asks the small model one thing and resolves to what the CLI printed (its JSON envelope, with an
+ * answer that fits `schema`), or null when it couldn't be had in `timeout` ms.
+ */
+export function askSmallModel(claude: string, env: Record<string, string>, system: string, input: string, schema: string = SCHEMA, timeout: number = TIMEOUT_MS): Promise<string | null> {
   const args = [
     '-p',
     '--model', 'haiku',
     '--output-format', 'json',
-    '--json-schema', SCHEMA,
+    '--json-schema', schema,
     '--system-prompt', system,
     '--tools', '',
     // Not the user's or the project's settings: no hooks, no MCP servers, no plugins, no transcript.
@@ -158,7 +162,7 @@ function run(claude: string, env: Record<string, string>, system: string, input:
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
       finish(null);
-    }, TIMEOUT_MS);
+    }, timeout);
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (d: string) => (out += d));
     child.on('error', () => finish(null));

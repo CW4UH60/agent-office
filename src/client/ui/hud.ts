@@ -1,5 +1,6 @@
 import './hud.css';
 import { h, openModal } from './dom';
+import { forgeText } from './forge';
 import { HELP_ROWS } from './help';
 
 export function openHelp() {
@@ -8,7 +9,7 @@ export function openHelp() {
     'div.modal',
     { role: 'dialog', 'aria-label': 'Controls' },
     h('header', {}, h('h2', {}, '🎮 Controls'), close),
-    h('div.body', {}, h('div.help-grid', {}, ...HELP_ROWS.flatMap(([k, v]) => [h('span.key', {}, k), h('span', {}, v)]))),
+    h('div.body', {}, h('div.help-grid', {}, ...HELP_ROWS.flatMap(([k, v]) => [h('span.key', {}, k), h('span', {}, forgeText(v))]))),
   );
   const modal = openModal(el);
   close.addEventListener('click', () => modal.close());

@@ -65,7 +65,14 @@ export function roundedBox(w: number, h: number, d: number, r = 0.06): THREE.Buf
   return geo;
 }
 
-type TextOpts = { color?: string; bg?: string; size?: number; border?: string };
+export type TextOpts = {
+  color?: string;
+  bg?: string;
+  size?: number;
+  border?: string;
+  /** Paints a round badge at the label's left end (a team's colors, say), in the square it's given. */
+  badge?: (ctx: CanvasRenderingContext2D, x: number, y: number, d: number) => void;
+};
 const TEXT_SCALE = 0.0055;
 
 /** A pill-shaped text label drawn to a texture; `w`/`h` are the canvas size in pixels. */
@@ -75,8 +82,10 @@ function textTexture(text: string, opts: TextOpts) {
   const ctx = canvas.getContext('2d')!;
   const font = `800 ${size}px Nunito, ui-rounded, system-ui, sans-serif`;
   ctx.font = font;
-  const w = Math.ceil(ctx.measureText(text).width) + size;
   const h = Math.ceil(size * 1.6);
+  // The badge's square, inside the pill's left end.
+  const d = opts.badge ? h - 22 : 0;
+  const w = Math.ceil(ctx.measureText(text).width) + size + (d ? d + 6 : 0);
   canvas.width = w;
   canvas.height = h;
   ctx.font = font;
@@ -90,10 +99,25 @@ function textTexture(text: string, opts: TextOpts) {
     ctx.strokeStyle = opts.border ?? '#2b2d42';
     ctx.stroke();
   }
+  if (opts.badge) {
+    const round = () => {
+      ctx.beginPath();
+      ctx.arc(11 + d / 2, h / 2, d / 2, 0, Math.PI * 2);
+    };
+    ctx.save();
+    round();
+    ctx.clip();
+    opts.badge(ctx, 11, (h - d) / 2, d);
+    ctx.restore();
+    round();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = opts.border ?? '#2b2d42';
+    ctx.stroke();
+  }
   ctx.fillStyle = opts.color ?? '#2b2d42';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, w / 2, h / 2 + size * 0.05);
+  ctx.fillText(text, (w + (d ? d + 6 : 0)) / 2, h / 2 + size * 0.05);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
@@ -114,7 +138,24 @@ export function textSprite(text: string, opts: TextOpts = {}): THREE.Sprite {
 export function textPlane(text: string, opts: TextOpts = {}): THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> {
   const { tex, w, h } = textTexture(text, opts);
   const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, alphaTest: 0.05 });
-  return new THREE.Mesh(new THREE.PlaneGeometry(w * TEXT_SCALE, h * TEXT_SCALE), mat);
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(w * TEXT_SCALE, h * TEXT_SCALE), mat);
+  plane.userData.sign = { text, opts, shown: text };
+  return plane;
+}
+
+/** Rewrites a textPlane's sign as `words` makes of the text it was built with (the same look, as wide as the new text). */
+export function setPlaneText(plane: THREE.Mesh, words: (text: string) => string) {
+  const sign = plane.userData.sign as { text: string; opts: TextOpts; shown: string } | undefined;
+  const text = sign ? words(sign.text) : '';
+  if (!sign || text === sign.shown) return;
+  sign.shown = text;
+  const { tex, w, h } = textTexture(text, sign.opts);
+  const mat = plane.material as THREE.MeshBasicMaterial;
+  mat.map?.dispose();
+  mat.map = tex;
+  mat.needsUpdate = true;
+  plane.geometry.dispose();
+  plane.geometry = new THREE.PlaneGeometry(w * TEXT_SCALE, h * TEXT_SCALE);
 }
 
 export interface CardOpts {

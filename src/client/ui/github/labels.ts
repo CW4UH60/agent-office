@@ -3,7 +3,9 @@ import type { GhIssue, GhLabel, GhPull } from '../../../shared/protocol';
 import type { Net } from '../../net';
 import { h, openModal } from '../dom';
 import { repoUrlOf } from '../markdown';
+import { forgeText } from '../forge';
 import { getJson, labelWaiters } from './api';
+import { openNewLabel } from './new-label';
 import { errorBox, spinnerRow } from './pieces';
 
 // ---- Labels -----------------------------------------------------------------------------------
@@ -23,12 +25,14 @@ export function openLabels(kind: 'issue' | 'pull', it: GhIssue | GhPull, net: Ne
   const key = `${kind}:${it.number}`;
   const had = new Set(it.labels.map((l) => l.name));
   const on = new Set(had);
-  const noun = kind === 'pull' ? 'PR' : 'issue';
+  const noun = kind === 'pull' ? forgeText('PR') : 'issue';
   const manage = `${repoUrlOf(it.url)}/labels`;
   let repo: GhLabel[] | null = null;
   let error = '';
   let busy = false;
   let timer = 0;
+  /** Labels made from here since it opened: listed with the ones it has, so they're in sight to save. */
+  const made: GhLabel[] = [];
   /** Each row and the text the filter looks in. */
   const rows = new Map<HTMLElement, string>();
 
@@ -39,12 +43,26 @@ export function openLabels(kind: 'issue' | 'pull', it: GhIssue | GhPull, net: Ne
   const summary = h('span.grow');
   const cancel = h('button.btn', { type: 'button' }, 'Cancel');
   const save = h('button.btn.primary', { type: 'button' }, '🏷️ Save labels');
+  // A label the repo doesn't have yet: made with what's in the filter as its name, then ticked.
+  const create = h('button.btn', { type: 'button', title: 'Make a new label in the repository' }, '➕ New label');
+  create.addEventListener('click', () =>
+    openNewLabel(net, {
+      name: rows.size && [...rows.keys()].some((r) => !r.classList.contains('hidden')) ? '' : filter.value.trim(),
+      onCreated: (l) => {
+        repo = [...(repo ?? []).filter((x) => x.name !== l.name), l];
+        on.add(l.name);
+        made.push(l);
+        filter.value = '';
+        render();
+      },
+    }),
+  );
   const el = h(
     'div.modal.gh-merge.gh-labeler',
     { role: 'dialog', 'aria-label': `Labels on ${noun} #${it.number}` },
     h('header', {}, h('h2', {}, `🏷️ Labels on ${noun} #${it.number}`)),
     h('div.body', {}, h('p.gh-merge-title', {}, it.title), filter, list, none, result),
-    h('footer', {}, summary, cancel, save),
+    h('footer', {}, summary, create, cancel, save),
   );
 
   const changes = () => ({ add: [...on].filter((n) => !had.has(n)), remove: [...had].filter((n) => !on.has(n)) });
@@ -66,7 +84,7 @@ export function openLabels(kind: 'issue' | 'pull', it: GhIssue | GhPull, net: Ne
     const empty = !!repo && !shown;
     none.classList.toggle('hidden', !empty);
     if (empty)
-      none.replaceChildren(q ? `No labels match “${filter.value.trim()}”. ` : 'This repository has no labels yet. ', h('a', { href: manage, target: '_blank', rel: 'noopener noreferrer' }, 'Make one on GitHub ↗'));
+      none.replaceChildren(q ? `No labels match “${filter.value.trim()}”. ` : 'This repository has no labels yet. ', h('a', { href: manage, target: '_blank', rel: 'noopener noreferrer' }, forgeText('See them on GitHub ↗')));
   };
   const row = (l: GhLabel) => {
     const box = h('input', { type: 'checkbox' }) as HTMLInputElement;
@@ -85,8 +103,8 @@ export function openLabels(kind: 'issue' | 'pull', it: GhIssue | GhPull, net: Ne
     // The ones it has first, then the rest, each A to Z. Worked out once, so a row never jumps away from the pointer.
     const byName = (a: GhLabel, b: GhLabel) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
     const known = new Map((repo ?? []).map((l) => [l.name, l]));
-    const mine = it.labels.map((l) => known.get(l.name) ?? l).sort(byName);
-    const rest = (repo ?? []).filter((l) => !had.has(l.name)).sort(byName);
+    const mine = [...it.labels.map((l) => known.get(l.name) ?? l), ...made.filter((l) => !had.has(l.name))].sort(byName);
+    const rest = (repo ?? []).filter((l) => !had.has(l.name) && !made.some((m) => m.name === l.name)).sort(byName);
     list.replaceChildren(...[...mine, ...rest].map(row));
     if (error) list.append(h('li', {}, errorBox(error, load)));
     else if (!repo) list.append(h('li', {}, spinnerRow("Loading the repo's labels…")));
@@ -117,11 +135,11 @@ export function openLabels(kind: 'issue' | 'pull', it: GhIssue | GhPull, net: Ne
     if (busy || (!add.length && !remove.length)) return;
     busy = true;
     result.className = 'gh-merge-result';
-    result.replaceChildren(h('span.spinner'), 'Saving the labels on GitHub…');
+    result.replaceChildren(h('span.spinner'), forgeText('Saving the labels on GitHub…'));
     sync();
     labelWaiters.set(key, (msg) => {
       settle();
-      if (!msg.labels) return fail(msg.error ?? 'GitHub did not take the labels');
+      if (!msg.labels) return fail(msg.error ?? forgeText('GitHub did not take the labels'));
       modal.close();
       onSaved?.(msg.labels);
     });
@@ -135,7 +153,7 @@ export function openLabels(kind: 'issue' | 'pull', it: GhIssue | GhPull, net: Ne
 
   filter.addEventListener('input', applyFilter);
   el.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter') return;
+    if (e.key !== 'Enter' || e.isComposing) return;
     if (e.metaKey || e.ctrlKey) submit();
     // Enter in the filter ticks (or unticks) the first label it shows.
     else if (e.target === filter) [...rows.keys()].find((r) => !r.classList.contains('hidden'))?.querySelector('input')?.click();

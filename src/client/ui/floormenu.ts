@@ -1,5 +1,5 @@
 import './floormenu.css';
-import { cloneLabel, floorPalette } from '../../shared/floors';
+import { OPERATIONS_ICON, cloneLabel, floorPalette } from '../../shared/floors';
 import { ROOF, ROOF_NAME } from '../../shared/rooftop';
 import type { FloorInfo } from '../../shared/protocol';
 import { store } from '../state';
@@ -51,8 +51,8 @@ export function toggleFloorMenu(anchor: HTMLElement, opts: FloorMenuOptions): vo
     const btn = h(
       'button.floor-item',
       { type: 'button', role: 'menuitem', class: isHere ? 'here' : '', disabled: isHere || f.cloning, title: isHere ? "You're on this floor" : f.cloning ? 'Still being cloned' : opts.indoors() ? `Go to ${f.name}, right where you're standing` : `Go to ${f.name}, in its elevator` },
-      h('span.floor-no', { style: `background:${p.trim}` }, String(i + 1)),
-      h('span.floor-text', {}, h('span.floor-name', {}, f.name), h('span.floor-sub', {}, where || (f.repo ?? f.dir))),
+      h('span.floor-no', { style: `background:${p.trim}` }, f.operations ? OPERATIONS_ICON : String(i + 1)),
+      h('span.floor-text', {}, h('span.floor-name', {}, f.name), h('span.floor-sub', {}, [f.operations && "the office's own floor", where || (f.operations ? '' : (f.repo ?? f.dir))].filter(Boolean).join(' · '))),
       h('span.floor-stats', {}, ...stats),
     );
     btn.addEventListener('click', () => {

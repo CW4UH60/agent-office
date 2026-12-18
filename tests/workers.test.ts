@@ -975,7 +975,7 @@ test('Codex token snapshots survive restart, preserve permissions, and stay outs
   } } } }) + '\n';
   writeFileSync(transcript, JSON.stringify({ type: 'session_meta', payload: { id: 'metrics-root' } }) + '\n' + metric(120));
   assert.equal(workers.handleCodexHook(worker.id, 'wrong', 'SessionStart', { session_id: 'metrics-root', transcript_path: transcript }), false);
-  assert.equal(worker.usage, undefined);
+  assert.equal((worker as WorkerInfo).usage, undefined);
   workers.handleCodexHook(worker.id, token, 'SessionStart', { session_id: 'metrics-root', transcript_path: transcript });
   workers.handleCodexHook(worker.id, token, 'PermissionRequest', { session_id: 'metrics-root', tool_name: 'Bash' });
   await waitFor(() => worker.usage, u => u?.input === 100);

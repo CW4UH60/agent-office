@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
 import path from 'node:path';
 import type { GhPull, LeaveOnMergeState, QueueTask, WorkerInfo } from '../shared/protocol.js';
 import { DESK_BY_ID } from '../shared/layout.js';
@@ -45,7 +46,7 @@ export class LeaveOnMerge {
 
   private persist() {
     try {
-      writeFileSync(this.path, JSON.stringify(this.saved ?? {}, null, 2), { mode: 0o600 });
+      writeFileAtomic(this.path, JSON.stringify(this.saved ?? {}, null, 2));
     } catch {
       // disk issues shouldn't take the office down
     }
@@ -88,6 +89,7 @@ export function landedWorkers(workers: WorkerInfo[], pulls: GhPull[], tasks: Que
  */
 export function notLeaving(w: WorkerInfo): string | undefined {
   if (w.kind !== 'agent') return 'a shell';
+  if (w.provider === 'visitor') return 'a visitor, who checks out by itself';
   if (w.meeting) return 'at the meeting table';
   if (DESK_BY_ID.get(w.deskId)?.station) return 'a board agent';
   if (isBusy(w.status)) return w.status === 'needs_input' ? 'waiting on someone' : 'still working';
@@ -101,6 +103,8 @@ export function notLeaving(w: WorkerInfo): string | undefined {
  * heads of what merged, whatever the worker is doing now. Undefined when that isn't so.
  */
 export function landedWork(w: WorkerInfo, pulls: GhPull[], tasks: QueueTask[], pullsOf?: (floor: string) => GhPull[] | undefined): Landed | undefined {
+  // On another task from the queue since (see queue-reuse.ts): what merged was its last one's.
+  if (tasks.some((t) => t.status === 'running' && t.workerId === w.id)) return undefined;
   const pr = workerPr(w, pulls, tasks);
   if (w.repos?.length) return landedAcross(w, pr, pulls, pullsOf);
   if (pr?.state !== 'merged') return undefined;

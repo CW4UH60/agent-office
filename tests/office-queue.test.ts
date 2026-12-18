@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { UsageError, buildRequest, formatQueue, main, officeEnv, parseArgs } from '../bin/office-queue.js';
+import { UsageError, buildRequest, formatFloors, formatQueue, main, officeEnv, parseArgs } from '../bin/office-queue.js';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'office-queue.js');
 const ENV = { AGENT_OFFICE_HOOK_URL: 'http://127.0.0.1:4455', AGENT_OFFICE_WORKER_ID: 'w1 &x', AGENT_OFFICE_HOOK_TOKEN: 'tok' };
@@ -23,6 +23,10 @@ test('parses list, add and remove, with their options', () => {
   assert.deepEqual(parseArgs(['add', '--title', 'Fix login']), { cmd: 'add', title: 'Fix login' });
   assert.deepEqual(parseArgs(['add', '--title=Fix login', '--issue', '12']), { cmd: 'add', title: 'Fix login', issue: 12 });
   assert.deepEqual(parseArgs(['add', '--issue=#7', '--title', ' Fix login ', '--prompt', 'Do it']), { cmd: 'add', title: 'Fix login', issue: 7, prompt: 'Do it' });
+  assert.deepEqual(parseArgs(['floors']), { cmd: 'floors' });
+  assert.deepEqual(parseArgs(['move', 'abc123', '--floor', 'acme/web']), { cmd: 'move', id: 'abc123', floor: 'acme/web' });
+  assert.deepEqual(parseArgs(['mv', '--to=web', 'abc123']), { cmd: 'move', id: 'abc123', floor: 'web' });
+  assert.deepEqual(parseArgs(['move', 'abc123', 'acme/web']), { cmd: 'move', id: 'abc123', floor: 'acme/web' });
   // A prompt that looks like an option is still the prompt.
   assert.deepEqual(parseArgs(['add', '--title', 'T', '--prompt', '- fix the list']), { cmd: 'add', title: 'T', prompt: '- fix the list' });
 });
@@ -40,6 +44,12 @@ test('says what is wrong with a bad command line', () => {
     [['add', '--title', 'T', '--issue', '0'], /--issue takes an issue number/],
     [['add', '--title', 'T', '--model', 'x'], /Unknown option for add: --model/],
     [['add', 'Fix', 'login'], /Unexpected argument: Fix/],
+    [['floors', 'x'], /floors takes no arguments/],
+    [['move', 'abc123'], /move takes a task id and a floor/],
+    [['move', '--floor', 'web'], /move takes a task id and a floor/],
+    [['move', 'a', 'b', 'c'], /move takes a task id and a floor/],
+    [['move', 'abc123', '--floor'], /--floor needs a value/],
+    [['move', 'abc123', '--floor', 'web', '--now'], /Unknown option for move: --now/],
   ];
   for (const [argv, message] of bad) assert.throws(() => parseArgs(argv), (e: Error) => e instanceof UsageError && message.test(e.message), argv.join(' '));
 });
@@ -62,10 +72,10 @@ test('builds the /office/queue requests', () => {
   assert.equal(add.method, 'POST');
   assert.equal(add.url, 'http://127.0.0.1:4455/office/queue?worker=w1');
   assert.deepEqual(add.headers, { ...auth, 'content-type': 'application/json' });
-  assert.deepEqual(JSON.parse(add.body), { title: 'Fix login', prompt: 'Fix the redirect in src/login.ts.\nThen open a PR.', issue: 12 });
+  assert.deepEqual(JSON.parse(add.body!), { title: 'Fix login', prompt: 'Fix the redirect in src/login.ts.\nThen open a PR.', issue: 12 });
   // --prompt wins over stdin; with no issue there's no "issue" key.
   const flagged = buildRequest({ cmd: 'add', title: 'T', prompt: 'from the flag' }, OFFICE, 'from stdin');
-  assert.deepEqual(JSON.parse(flagged.body), { title: 'T', prompt: 'from the flag' });
+  assert.deepEqual(JSON.parse(flagged.body!), { title: 'T', prompt: 'from the flag' });
   assert.throws(() => buildRequest({ cmd: 'add', title: 'T' }, OFFICE, '  \n'), /needs a prompt/);
 });
 
@@ -101,7 +111,7 @@ async function run(argv: string[], opts: { env?: Record<string, string>; stdin?:
   const code = await main(argv, {
     env: opts.env ?? ENV,
     stdin: Readable.from(opts.stdin === undefined ? [] : [opts.stdin]),
-    fetch,
+    fetch: fetch as typeof globalThis.fetch,
     out: (s: string) => out.push(s),
     err: (s: string) => err.push(s),
   });
@@ -142,6 +152,24 @@ test('clear errors when the environment is missing or the office says no', async
   const usage = await run(['add', 'oops']);
   assert.equal(usage.code, 2);
   assert.match(usage.err, /Unexpected argument: oops[\s\S]*Usage:/);
+});
+
+test('floors and move ask the office and say what it did', async () => {
+  assert.deepEqual(buildRequest({ cmd: 'move', id: 'abc123', floor: 'acme/web' }, OFFICE), {
+    method: 'PATCH', url: 'http://127.0.0.1:4455/office/queue?worker=w1',
+    headers: { authorization: 'Bearer tok', 'content-type': 'application/json' },
+    body: JSON.stringify({ task: 'abc123', floor: 'acme/web' }),
+  });
+  assert.equal(formatFloors({ floors: [] }), 'There are no other floors.');
+  const floors = await run(['floors'], { body: { maxWorkers: 1, tasks: [], floors: [{ id: 'web', name: 'web', repo: 'acme/web' }, { id: 'tools', name: 'tools' }] } });
+  assert.equal(floors.sent[0].init.method, 'GET');
+  assert.equal(floors.out, 'web  web · acme/web\ntools  tools');
+  const moved = await run(['move', 'abc123', '--floor', 'acme/web'], { body: { ok: true, task: { id: 'abc123', title: 'Fix login', status: 'done' }, floor: { id: 'web', name: 'web' } } });
+  assert.equal(moved.code, 0);
+  assert.equal(moved.out, "Moved “Fix login” (done) to the web floor's queue.");
+  const refused = await run(['move', 'abc123', 'web'], { status: 400, body: { error: 'Pixel is on it here — stop it first, then move it' } });
+  assert.equal(refused.code, 1);
+  assert.equal(refused.err, 'office-queue: The office said no (400): Pixel is on it here — stop it first, then move it.');
 });
 
 test('list and remove print what the office sent back', async () => {

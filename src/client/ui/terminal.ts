@@ -490,7 +490,7 @@ export function openTerminal(net: Net, workerId: string, onChanges?: () => void,
     const prompt = say.value.trim();
     if (!prompt || sayBtn.hasAttribute('disabled')) return;
     sendSize(true);
-    net.send({ t: 'worker.prompt', workerId, prompt });
+    if (!net.send({ t: 'worker.prompt', workerId, prompt })) return void toast('Not connected: your message is still here to send again', 'warn');
     say.value = '';
   });
   modelsBtn.addEventListener('click', () => {

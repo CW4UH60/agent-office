@@ -16,14 +16,19 @@ import { cars } from './cars';
 import { decor } from './decor';
 import { dog } from './dog';
 import { floorPlan } from './floor-plan';
+import { handoffs } from './handoffs';
 import { jail } from './jail';
 import { jukebox } from './jukebox';
+import { keys } from './keys';
 import { leaveOnMerge } from './leave-on-merge';
 import { machine } from './machine';
 import { map } from './map';
 import { meeting } from './meeting';
 import { notify } from './notify';
+import { outOfTokens } from './out-of-tokens';
+import { workerAccess } from './worker-access';
 import { prompts } from './prompts';
+import { secrets } from './secrets';
 import { services } from './services';
 import { signins } from './signins';
 import { sky } from './sky';
@@ -61,4 +66,9 @@ export const SLICES: readonly Slice[] = [
   team,
   accounts,
   signins,
+  secrets,
+  handoffs,
+  outOfTokens,
+  workerAccess,
+  keys,
 ];

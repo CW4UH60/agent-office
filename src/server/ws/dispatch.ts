@@ -12,5 +12,11 @@ type AnyHandler = (ctx: Ctx, c: Client, msg: ClientMsg) => void;
  */
 export function dispatch(ctx: Ctx, c: Client, msg: ClientMsg): void {
   if (typeof msg.t !== 'string' || !Object.hasOwn(handlers, msg.t)) return;
-  (handlers[msg.t] as AnyHandler)(ctx, c, msg);
+  // This runs inside the socket's message event, where a throw is an uncaught exception: one bad
+  // message would end the office for everyone.
+  try {
+    (handlers[msg.t] as AnyHandler)(ctx, c, msg);
+  } catch (err) {
+    console.error(`agent-office: handling '${msg.t}' from ${c.peer?.name ?? 'someone'} failed:`, err);
+  }
 }

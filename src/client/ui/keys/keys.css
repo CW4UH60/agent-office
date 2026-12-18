@@ -1,0 +1,71 @@
+/* Keys: root credentials, who may have keys from them, requests and the keys that are out. The cards,
+   tags, forms and history are the Secrets window's (ui/secrets.css); these are the pieces it lacks. */
+.secrets.keys [hidden] { display: none !important; }
+.secrets.keys .acts { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+/* Reasons, names and labels are other people's words, and agents': however long, they wrap. */
+.body.secrets.keys { overflow-wrap: anywhere; }
+.secrets.keys .where, .secrets.keys .tag { min-width: 0; }
+.secrets.keys section { margin-bottom: 22px; }
+.secrets.keys .keys-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 18px 0 8px; }
+.secrets.keys .keys-head h4 { margin: 0; outline: none; }
+.secrets.keys .keys-head .btn { padding: 3px 10px; font-size: 13px; }
+.secrets.keys h5 { margin: 0; font-size: 14px; font-weight: 900; overflow-wrap: anywhere; }
+.secrets.keys .secret { min-width: 0; overflow-wrap: anywhere; }
+.secrets.keys .secret.pending { border-color: var(--accent); background: #fff8ec; }
+.secrets.keys .cred-name, .secrets.keys .asker { font-weight: 900; font-size: 15px; overflow-wrap: anywhere; min-width: 0; }
+.secrets.keys .where, .secrets.keys .meta { font-size: 12px; font-weight: 600; color: var(--muted); }
+.secrets.keys .secret p.mono { font: 12px ui-monospace, Menlo, monospace; color: var(--muted); }
+.secrets.keys .tag.good { background: #d8f5e3; }
+.secrets.keys .tag.off { background: #dee2e6; }
+.secrets.keys .upto { font-size: 13px; font-weight: 800; }
+.secrets.keys .left { font-size: 13px; font-weight: 900; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.secrets.keys .left.soon { color: #b3123d; }
+.secrets.keys .why { font-size: 12px; font-weight: 700; overflow-wrap: anywhere; }
+.secrets.keys .scope-tags { list-style: none; display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 0; padding: 0; }
+.secrets.keys .scope-tags li { font-size: 12px; font-weight: 800; padding: 1px 8px; border: 2px solid var(--ink); border-radius: 8px; background: var(--paper-2); overflow-wrap: anywhere; min-width: 0; }
+.secrets.keys .reason { margin: 8px 0 0; padding: 6px 10px; border-left: 4px solid var(--accent); background: var(--paper); font-size: 13px; font-weight: 600; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 140px; overflow: auto; unicode-bidi: isolate; }
+.secrets.keys .answers, .secrets.keys .deny { display: flex; gap: 8px; justify-content: flex-end; align-items: center; margin-top: 10px; }
+.secrets.keys .answers .btn, .secrets.keys .deny .btn { padding: 4px 12px; font-size: 13px; }
+.secrets.keys .deny input { flex: 1; min-width: 0; padding: 5px 9px; font-size: 14px; border-width: 2px; border-radius: 10px; }
+/* By the class twice: a card's own paragraphs are styled as strongly. */
+.secrets.keys .refused.refused { margin: 10px 0 0; }
+.secrets.keys .policies { margin-top: 10px; padding-top: 10px; border-top: 2px dashed rgba(43, 45, 66, .25); }
+.secrets.keys .policies ul:not(.scope-tags) { list-style: none; margin: 0; padding: 0; }
+.secrets.keys .policy { margin-top: 8px; padding: 8px 10px; border: 2px solid var(--ink); border-radius: 10px; background: var(--paper); }
+.secrets.keys .policies > .btn { margin-top: 8px; padding: 3px 10px; font-size: 13px; }
+.secrets.keys .past .asker { font-size: 12px; }
+.secrets.keys details { margin: 0 0 18px; }
+.secrets.keys .count { color: var(--muted); }
+
+/* The forms. */
+.secrets.keys .editor { margin-bottom: 12px; scroll-margin-top: 8px; }
+.secrets.keys .editor .field > label, .secrets.keys .legend { display: block; margin: 12px 0 6px; font-size: 14px; font-weight: 800; }
+.secrets.keys .editor .field select, .secrets.keys .editor input[type=number] { width: 100%; }
+.secrets.keys .editor input[type=number] { font: inherit; font-size: 15px; font-weight: 800; border: 3px solid var(--ink); border-radius: 12px; padding: 7px 10px; background: #fff; outline: none; min-width: 0; }
+.secrets.keys .editor input[type=number]:focus { border-color: var(--accent); }
+.secrets.keys select:focus-visible, .secrets.keys input[type=checkbox]:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+.secrets.keys .editor .team-status { margin: 12px 0 0; }
+.secrets.keys .max { display: flex; gap: 6px; }
+.secrets.keys .max > * { flex: 1; min-width: 0; }
+.secrets.keys .picked { list-style: none; margin: 0; padding: 0; }
+.secrets.keys .picked li { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.secrets.keys .picked-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 800; overflow-wrap: anywhere; }
+.secrets.keys .picked input[type=text] { flex: 1.4; min-width: 0; padding: 4px 8px; font: 12px ui-monospace, Menlo, monospace; border-width: 2px; border-radius: 10px; }
+.secrets.keys .picked .btn, .secrets.keys .who .btn, .secrets.keys .offered-foot .btn { padding: 3px 9px; font-size: 13px; }
+.secrets.keys .offered { margin-top: 6px; max-height: 190px; overflow: auto; border: 2px solid var(--ink); border-radius: 10px; background: #fff; padding: 4px 8px; }
+.secrets.keys .offered label { display: flex; align-items: center; gap: 8px; margin: 0; padding: 3px 0; font-size: 13px; font-weight: 700; cursor: pointer; }
+.secrets.keys .offered .unavailable { color: var(--muted); cursor: not-allowed; }
+.secrets.keys .offered small { color: var(--muted); font-weight: 700; }
+.secrets.keys .offered-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.secrets.keys .offered-foot .bad { color: #b3123d; }
+
+@media (max-width: 600px) {
+  .secrets.keys .editor .pair { flex-direction: column; gap: 0; }
+  .secrets.keys .editor .pair > .field:not(:first-child) > label { margin-top: 12px; }
+  .secrets.keys .rule { display: grid; grid-template-columns: 1fr 1fr; }
+  .secrets.keys .rule .btn { grid-column: 2; justify-self: end; }
+  .secrets.keys .picked li:has(input) { flex-wrap: wrap; }
+  .secrets.keys .picked li:has(input) .picked-name { flex-basis: 100%; }
+  .secrets.keys .deny { flex-wrap: wrap; }
+  .secrets.keys .deny input { flex-basis: 100%; }
+}

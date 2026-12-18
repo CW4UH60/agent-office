@@ -431,3 +431,38 @@ test('every kind of thing you can use has exactly one definition, in the file th
     'kinds defined somewhere other than where they are added',
   );
 });
+
+test("a tick or a message handler that throws doesn't stop the ones after it", () => {
+  const errors: unknown[][] = [];
+  const realError = console.error;
+  console.error = (...args: unknown[]) => void errors.push(args);
+  try {
+    const log: string[] = [];
+    const ticks = new Ticks();
+    ticks.add('pre', () => {
+      throw new Error('broken tick');
+    });
+    ticks.add('pre', () => log.push('pre'));
+    ticks.add('render', () => log.push('render'));
+    const f = { delta: 0, dt: 0, t: 0, now: 0 };
+    ticks.run(f);
+    ticks.run(f);
+    assert.deepEqual(log, ['pre', 'render', 'pre', 'render']);
+    // It throws every frame, and is logged the once.
+    assert.equal(errors.length, 1);
+
+    const messages = new Messages<{ t: 'a' }>(() => log.push('apply'));
+    messages.on('a', () => {
+      throw new Error('broken before');
+    }, 'before');
+    messages.on('a', () => {
+      throw new Error('broken after');
+    });
+    messages.on('a', () => log.push('after'));
+    messages.dispatch({ t: 'a' });
+    assert.deepEqual(log.slice(4), ['apply', 'after']);
+    assert.equal(errors.length, 3);
+  } finally {
+    console.error = realError;
+  }
+});

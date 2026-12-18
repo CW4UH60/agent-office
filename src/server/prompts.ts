@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
 import path from 'node:path';
 import { isAgentEffort, isAgentProvider, type AgentChoice, type AgentProvider, type PromptsState } from '../shared/protocol.js';
 import { PROMPTS, PROMPT_MAX, fillPrompt, isPromptId, promptText, type PromptId, type PromptVars } from '../shared/prompts.js';
@@ -9,6 +10,8 @@ export interface PromptSource {
   text(id: PromptId): string;
   /** The worker picked in ⚙️ Settings, when one was. */
   agent(): AgentChoice | undefined;
+  /** On a GitLab floor, what the office says in GitLab's words: "PR agent" → "MR agent" (shared/forge-words.ts). */
+  words?(text: string): string;
 }
 
 /** A prompt's text, from `source` when there is one, else the default. */
@@ -107,7 +110,7 @@ export class OfficePrompts implements PromptSource {
 
   private persist() {
     try {
-      writeFileSync(this.path, JSON.stringify(this.saved, null, 2), { mode: 0o600 });
+      writeFileAtomic(this.path, JSON.stringify(this.saved, null, 2));
     } catch {
       // disk issues shouldn't take the office down
     }

@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { CLEAR_POINTS, SCORES_KEPT, WELL_ROWS, checkScore, levelFor, type CabinetFrame, type HighScore } from '../shared/cabinet.js';
 
@@ -64,7 +65,7 @@ export class HighScores {
 
   private save() {
     try {
-      writeFileSync(this.file, JSON.stringify(this.list, null, 2), { mode: 0o600 });
+      writeFileAtomic(this.file, JSON.stringify(this.list, null, 2));
     } catch {
       // disk issues shouldn't take the office down
     }

@@ -4,6 +4,7 @@ import type { WorkerInfo } from '../../../shared/protocol';
 import type { Net } from '../../net';
 import { store } from '../../state';
 import { h, openModal, toast, type Modal } from '../../ui/dom';
+import { forgeText } from '../../ui/forge';
 import { ScreenZoom } from '../arcade/ui';
 import { Blocks, H, W, paintScreen, type ScreenView } from './blocks';
 
@@ -401,5 +402,5 @@ export function lostGame(asked: string, id: string): boolean {
 /** " at Desk 3", or nothing when it's not at a desk here. */
 function deskOf(w: WorkerInfo): string {
   const d = store.plan().byId.get(w.deskId);
-  return d ? ` at ${d.station ? `the ${d.label}` : d.label}` : '';
+  return d ? ` at ${d.station ? `the ${forgeText(d.label)}` : d.label}` : '';
 }

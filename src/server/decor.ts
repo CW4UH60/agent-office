@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { refusedOutbound } from './outbound.js';
 import { MAX_DECOR, checkImageUrl, sanitizePlacement, type Decoration } from '../shared/decor.js';
 
 /** The pictures on the office walls, saved in .agent-office/decor.json. */
@@ -63,7 +65,7 @@ export class Decor {
 
   private save() {
     try {
-      writeFileSync(this.file, JSON.stringify(this.items, null, 2), { mode: 0o600 });
+      writeFileAtomic(this.file, JSON.stringify(this.items, null, 2));
     } catch {
       // disk issues shouldn't take the office down
     }
@@ -82,6 +84,7 @@ const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const CACHE_BYTES = 96 * 1024 * 1024;
 const CACHE_MS = 30 * 60_000;
 const TIMEOUT_MS = 12_000;
+const MAX_REDIRECTS = 5;
 
 /** Recognizes common image formats from their first bytes, for hosts that don't say. */
 function sniff(b: Buffer): string | undefined {
@@ -103,6 +106,9 @@ export class ImageProxy {
   private bytes = 0;
   private inflight = new Map<string, Promise<ImageResult>>();
 
+  /** `refused` says why a URL won't be fetched (this machine's own addresses), or undefined when it will. */
+  constructor(private readonly refused: (url: string) => Promise<string | undefined> = refusedOutbound) {}
+
   get(raw: string): Promise<ImageResult> {
     const checked = checkImageUrl(raw);
     if ('error' in checked) return Promise.resolve({ status: 400, error: checked.error });
@@ -123,17 +129,31 @@ export class ImageProxy {
   }
 
   private async fetch(url: string): Promise<ImageResult> {
-    const host = new URL(url).host;
+    let host = new URL(url).host;
     let res: Response;
     try {
-      res = await fetch(url, {
-        redirect: 'follow',
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-        headers: {
-          accept: 'image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5',
-          'user-agent': 'Mozilla/5.0 (compatible; agent-office; +https://github.com/AgentSystemLabs/agent-office)',
-        },
-      });
+      // Redirects are followed by hand, so each stop is checked like the first (see outbound.ts).
+      const signal = AbortSignal.timeout(TIMEOUT_MS);
+      let at = url;
+      for (let hops = 0; ; hops++) {
+        const refused = await this.refused(at);
+        if (refused) return { status: 400, error: refused };
+        res = await fetch(at, {
+          redirect: 'manual',
+          signal,
+          headers: {
+            accept: 'image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5',
+            'user-agent': 'Mozilla/5.0 (compatible; agent-office; +https://github.com/AgentSystemLabs/agent-office)',
+          },
+        });
+        const to = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+        if (!to) break;
+        void res.body?.cancel().catch(() => {});
+        const next = checkImageUrl(new URL(to, at).href);
+        if (hops >= MAX_REDIRECTS || 'error' in next) return { status: 502, error: `${host} sent the office in circles` };
+        at = next.url;
+        host = new URL(at).host;
+      }
     } catch (err) {
       const e = err as Error & { cause?: { code?: string } };
       if (e.name === 'TimeoutError') return { status: 504, error: `${host} took too long to answer` };

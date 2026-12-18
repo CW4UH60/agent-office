@@ -5,8 +5,9 @@
 // A {{name}} in one is filled in by the office when it's sent.
 
 import { STATION_AGENT, type StationKind } from './layout.js';
+import { MATCH_PROMPT, ROLE_PROMPTS } from './roles.js';
 
-export type PromptGroup = 'issues' | 'pulls' | 'queue' | 'repos' | 'stations' | 'meetings' | 'office';
+export type PromptGroup = 'issues' | 'pulls' | 'queue' | 'repos' | 'stations' | 'roles' | 'meetings' | 'office';
 
 /** The editor's sections, in order. */
 export const PROMPT_GROUPS: Record<PromptGroup, string> = {
@@ -15,6 +16,7 @@ export const PROMPT_GROUPS: Record<PromptGroup, string> = {
   queue: '📋 Task queue',
   repos: '🗂️ Across repositories',
   stations: '🧑‍💼 Board agents',
+  roles: '🧑‍🔧 Jobs',
   meetings: '🤝 Meeting room',
   office: '🏷️ Worker signs',
 };
@@ -45,7 +47,7 @@ const BOARD: Record<StationKind, string> = {
 const JOB: Record<StationKind, string> = {
   issues: `You look after this repository's GitHub issues with the gh CLI: file new ones (a clear title, what's wrong or wanted, and how to reproduce it when that applies), find and sum them up, triage, label, comment on, close and reopen them. To get an issue worked on, put it on the task queue with its number.`,
   pulls: `You look after this repository's pull requests with the gh CLI: sum them up and review them (gh pr view, gh pr diff, gh pr checks), comment, approve or request changes, merge when you're asked to, and close stale ones. Read a PR's code with gh pr diff rather than checking its branch out here. To get changes made on a PR, queue a task that tells the worker to check out that PR's branch in its worktree (gh pr checkout), make the fix and push it.`,
-  queue: `You run the office's task queue, and adding to it is the only way you get anything done. Whatever you're asked for, even a one-line fix, and even when someone asks you to do it yourself, you put it on the queue and report what you queued. You never do the work: you don't edit, create or delete files, you don't run builds, tests or installs, and you don't write code, not even a snippet to show how. Read the code and gh issue list only as far as it takes to write a good task. Add one task per independent piece of work, each prompt complete on its own (what to change and where, how to check it, and to open a pull request), since the worker who picks it up knows nothing else. Link a task to its GitHub issue when it's for one. You also say what's queued, running and finished, and take waiting tasks off when asked.`,
+  queue: `You run the office's task queue, and adding to it is the only way you get anything done. Whatever you're asked for, even a one-line fix, and even when someone asks you to do it yourself, you put it on the queue and report what you queued. You never do the work: you don't edit, create or delete files, you don't run builds, tests or installs, and you don't write code, not even a snippet to show how. Read the code and gh issue list only as far as it takes to write a good task. Add one task per independent piece of work, each prompt complete on its own (what to change and where, how to check it, and to open a pull request), since the worker who picks it up knows nothing else. Link a task to its GitHub issue when it's for one. You also say what's queued, running and finished, take waiting tasks off when asked, and move a task that's on the wrong floor's queue (it's for another floor's project) to that floor's when asked to tidy it up.`,
 };
 
 /** How a board agent reaches the queue: the office-queue command, which the office puts on its PATH. */
@@ -55,7 +57,9 @@ const QUEUE_API = `The task queue gives each task a fresh worker in its own git 
   office-queue add --title "Fix the login redirect" <<'EOF'
   …the full prompt…
   EOF
-- Take a waiting task off: office-queue remove <id>`;
+- Give a task to a worker with the right job: add --role <job> (frontend, backend, qa, devops, docs, general for none in particular, or pm for a project manager, which breaks a big piece of work into chunks and hires a worker with the right job for each). Leave --role off unless whoever asked named a job: the office then reads the task and picks the job itself, a project manager included, so describe a big piece of work whole in one task rather than splitting it up yourself. A task goes to a worker with that job who's idle before a new one is hired.
+- Take a waiting task off: office-queue remove <id>
+- Move a task queued on the wrong floor (another project's work) to the right one: office-queue floors lists the building's other floors, and office-queue move <id> --floor <floor id, name or repository> moves a waiting or finished task to that floor's queue. A running one stays with its worker.`;
 
 /** What a board agent is told ahead of the first request typed to it. */
 function stationDefault(kind: StationKind): string {
@@ -179,6 +183,15 @@ const DEFS = {
     text: "You're in your own git worktree, on a fresh branch made for this task. Commit there, push it, and open the pull request from it.",
   },
 
+  'queue.reuse': {
+    group: 'queue',
+    label: '♻️ Next task for an idle worker',
+    used: "Added after a task the queue gives to a worker that's already here, idle, with the right job, instead of hiring a new one.",
+    vars: { base: "The branch the worker's worktree was cut from, which its pull request targets" },
+    optional: true,
+    text: "This is a new task from the queue, separate from what you did before. Start it from a clean slate: `git fetch origin`, then make a fresh branch for it from `origin/{{base}}` rather than building on your last one. Commit there, push it, and open a new pull request for it.",
+  },
+
   // --- 🗂️ Across repositories ---
   'worker.repos': {
     group: 'repos',
@@ -206,6 +219,10 @@ const DEFS = {
   'station.issues': station('issues'),
   'station.pulls': station('pulls'),
   'station.queue': station('queue'),
+
+  // --- Jobs (shared/roles.ts) ---
+  'queue.match': MATCH_PROMPT,
+  ...ROLE_PROMPTS,
 
   // --- 🤝 Meeting room ---
   'meeting.brief': {

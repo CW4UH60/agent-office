@@ -12,7 +12,7 @@ import { BUILDERS } from '../world/styles';
 import { officeWorld, type World } from '../world/world';
 import type { Ctx } from './context';
 import { noOutline } from './outline';
-import { idleAgentsIn, type IdleAgent } from './stations';
+import { idleAgentsIn, nameIdleAgents, type IdleAgent } from './stations';
 
 /** A map's world, with its court (on a castle-style map) and the board agents waiting in it. */
 export interface MapWorld {
@@ -31,6 +31,8 @@ export function createWorlds(ctx: Ctx) {
   let world: World = theOffice;
   /** Whether the building's on the office's own map, with everything that has (the elevator, the balcony, the lounge…). */
   const inOffice = () => world === theOffice;
+  // The floor you're on changed, to a GitLab's maybe: the ones waiting there are named in its words.
+  store.on('project', () => nameIdleAgents(idleAgents));
   /** Where everything is on the building's map: its seats by id, and places to sit. */
   const plan = (): MapPlan => world.plan;
   /** On a castle-style map: its workers walking between their seats and the line for the throne. */
@@ -93,6 +95,7 @@ export function createWorlds(ctx: Ctx) {
       world = next.world;
       court = next.court;
       idleAgents = next.idle;
+      nameIdleAgents(idleAgents);
     },
   };
 }

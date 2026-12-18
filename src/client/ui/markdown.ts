@@ -43,9 +43,27 @@ function alerts(root: HTMLElement) {
   }
 }
 
-const REF_RE = /(^|[^\w/&#`])(#(\d+)|@([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})))\b/g;
+const REF_RE = /(^|[^\w/&#!`])(([#!])(\d+)|@([A-Za-z0-9](?:[A-Za-z0-9._-]{0,38})))\b/g;
 
-/** Links #123 to the issue or PR and @name to the person, outside code and existing links. */
+/** The site an issue or PR is on (https://github.com, or the GitLab it came from). */
+function siteOf(url: string | undefined): string {
+  try {
+    return url ? new URL(url).origin : 'https://github.com';
+  } catch {
+    return 'https://github.com';
+  }
+}
+
+/** Where `#12`, `!7` (a GitLab merge request) or `@name` leads, or '' when it's just text here. */
+function refHref(m: RegExpExecArray, repoUrl: string | undefined): string {
+  if (!m[4]) return `${siteOf(repoUrl)}/${m[5]}`;
+  if (!repoUrl) return '';
+  // Only a GitLab writes merge requests as !7: its repo URLs end in /- (see repoUrlOf).
+  if (m[3] === '!') return repoUrl.endsWith('/-') ? `${repoUrl}/merge_requests/${m[4]}` : '';
+  return `${repoUrl}/issues/${m[4]}`;
+}
+
+/** Links #123 to the issue or PR, !7 to the merge request and @name to the person, outside code and existing links. */
 function linkify(root: HTMLElement, repoUrl?: string) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode: (n) => (n.parentElement?.closest('a, code, pre') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
@@ -61,9 +79,9 @@ function linkify(root: HTMLElement, repoUrl?: string) {
     let at = 0;
     for (let m = REF_RE.exec(s); m; m = REF_RE.exec(s)) {
       const start = m.index + m[1].length;
-      const href = m[3] ? (repoUrl ? `${repoUrl}/issues/${m[3]}` : '') : `https://github.com/${m[4]}`;
+      const href = refHref(m, repoUrl);
       if (!href) continue;
-      frag.append(s.slice(at, start), h('a', { href, target: '_blank', rel: 'noopener noreferrer', class: m[3] ? 'ref' : 'mention' }, m[2]));
+      frag.append(s.slice(at, start), h('a', { href, target: '_blank', rel: 'noopener noreferrer', class: m[4] ? 'ref' : 'mention' }, m[2]));
       at = start + m[2].length;
     }
     frag.append(s.slice(at));
@@ -73,12 +91,12 @@ function linkify(root: HTMLElement, repoUrl?: string) {
 
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 
-/** Relative links in a PR body mean GitHub pages: #anchors on the PR, paths in the repo. */
+/** Relative links in a PR body mean pages on its site (GitHub, or a GitLab): #anchors on the PR, paths in the repo. */
 function absolutize(root: HTMLElement, itemUrl: string, repoUrl: string) {
   const fix = (v: string, anchors: boolean) => {
     if (!v || SCHEME_RE.test(v) || v.startsWith('//')) return v;
     if (v.startsWith('#')) return anchors ? `${itemUrl.split('#')[0]}${v}` : v;
-    if (v.startsWith('/')) return `https://github.com${v}`;
+    if (v.startsWith('/')) return `${siteOf(itemUrl)}${v}`;
     return `${repoUrl}/blob/HEAD/${v.replace(/^\.\//, '')}`;
   };
   for (const a of root.querySelectorAll('a[href]')) a.setAttribute('href', fix(a.getAttribute('href') ?? '', true));
@@ -119,5 +137,6 @@ export function markdownFile(src: string): HTMLElement {
 
 /** https://github.com/owner/repo from an issue or PR URL. */
 export function repoUrlOf(itemUrl: string): string {
-  return itemUrl.replace(/\/(pull|issues)\/\d+.*$/, '');
+  // A GitLab's are …/group/project/-/issues/12 and …/-/merge_requests/7: what's left ends in /-, under which GitLab keeps labels and files too.
+  return itemUrl.replace(/\/(pull|issues|merge_requests)\/\d+.*$/, '');
 }

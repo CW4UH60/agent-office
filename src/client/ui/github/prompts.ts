@@ -1,4 +1,5 @@
 import type { AgentEffort, AgentProvider, GhIssue, GhMergeMethod, GhPull } from '../../../shared/protocol';
+import { glabText, onGitLab } from '../../../shared/forge-words';
 import { store } from '../../state';
 import { repoUrlOf } from '../markdown';
 import type { MeetingPreset } from '../meeting';
@@ -21,9 +22,12 @@ export interface BoardActions {
   meeting(preset: MeetingPreset): void;
 }
 
+/** On a floor whose project is on a GitLab, a worker's prompt says glab and merge request (shared/forge-words.ts). */
+const forge = (text: string): string => (onGitLab(store.project?.remote) ? glabText(text) : text);
+
 /** The task a worker gets for an issue, from the board, a carried card or the queue (the 'issue.work' prompt). */
 export function issuePrompt(it: Pick<GhIssue, 'number' | 'title'> & { url?: string }): string {
-  return officePrompt('issue.work', issueVars(it));
+  return forge(officePrompt('issue.work', issueVars(it)));
 }
 
 /** What an issue's prompts fill in. A carried card has no URL, but the board usually knows it. */
@@ -33,7 +37,7 @@ export function issueVars(it: Pick<GhIssue, 'number' | 'title'> & { url?: string
 
 /** owner/repo from a PR or issue URL. */
 function nameWithOwner(url: string): string {
-  return repoUrlOf(url).replace(/^https?:\/\/[^/]+\//, '');
+  return repoUrlOf(url).replace(/^https?:\/\/[^/]+\//, '').replace(/\/-$/, '');
 }
 
 /** What a pull request's prompts fill in. */
@@ -42,7 +46,7 @@ export function pullVars(it: GhPull) {
 }
 
 export function reviewPrompt(it: GhPull) {
-  return officePrompt('pull.review', pullVars(it));
+  return forge(officePrompt('pull.review', pullVars(it)));
 }
 
 function mergeCommand(it: GhPull, method: GhMergeMethod, deleteBranch: boolean) {
@@ -54,17 +58,17 @@ function mergeVars(it: GhPull, method: GhMergeMethod, deleteBranch: boolean) {
 }
 
 export function fixAndMergePrompt(it: GhPull, method: GhMergeMethod, deleteBranch: boolean) {
-  return officePrompt('pull.fixMerge', mergeVars(it, method, deleteBranch));
+  return forge(officePrompt('pull.fixMerge', mergeVars(it, method, deleteBranch)));
 }
 
 export function fixConflictsPrompt(it: GhPull, method: GhMergeMethod, deleteBranch: boolean) {
-  return officePrompt('pull.fixConflicts', mergeVars(it, method, deleteBranch));
+  return forge(officePrompt('pull.fixConflicts', mergeVars(it, method, deleteBranch)));
 }
 
 export function pullContext(it: GhPull) {
-  return officePrompt('pull.ask', pullVars(it));
+  return forge(officePrompt('pull.ask', pullVars(it)));
 }
 
 export function issueContext(it: GhIssue) {
-  return officePrompt('issue.ask', issueVars(it));
+  return forge(officePrompt('issue.ask', issueVars(it)));
 }

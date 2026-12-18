@@ -136,6 +136,12 @@ export interface GhIssueDetail {
 export const GH_COMMENT_MAX = 65536;
 /** Longer than any label name: GitHub stops at 50 characters, and JS counts an emoji as two. */
 export const GH_LABEL_MAX = 100;
+/** The longest title an issue made from the board can have (GitLab stops at 255). */
+export const GH_TITLE_MAX = 255;
+/** GitHub's limit on what a label's description says. */
+export const GH_LABEL_DESCRIPTION_MAX = 100;
+/** A new label's color: six hex digits, with or without the #. */
+export const GH_LABEL_COLOR = /^#?[0-9a-f]{6}$/i;
 
 export type GitHubClientMsg =
   | { t: 'gh.refresh' }
@@ -146,7 +152,11 @@ export type GitHubClientMsg =
   /** Close an issue, or a pull request without merging it; the answer comes back as gh.closed. */
   | { t: 'gh.close'; kind: 'issue' | 'pull'; number: number; comment?: string; reason?: GhCloseReason; deleteBranch?: boolean }
   /** Put labels on an issue or PR and take others off, as the server's gh account; answered with gh.labeled. */
-  | { t: 'gh.labels'; kind: 'issue' | 'pull'; number: number; add: string[]; remove: string[] };
+  | { t: 'gh.labels'; kind: 'issue' | 'pull'; number: number; add: string[]; remove: string[] }
+  /** Open a new issue from the issues board; `id` names the dialog that asked, and comes back on gh.issueCreated. */
+  | { t: 'gh.newIssue'; id: string; title: string; body: string; labels: string[] }
+  /** Make a new label in the repository; `id` comes back on gh.labelCreated. */
+  | { t: 'gh.newLabel'; id: string; name: string; color: string; description?: string };
 
 export type GitHubServerMsg =
   | { t: 'gh.issues'; state: GhState<GhIssue> }
@@ -158,4 +168,8 @@ export type GitHubServerMsg =
   /** Sent to whoever asked to close it. */
   | { t: 'gh.closed'; kind: 'issue' | 'pull'; number: number; error?: string }
   /** Sent to whoever changed them: the labels it has now, or why they didn't change. */
-  | { t: 'gh.labeled'; kind: 'issue' | 'pull'; number: number; labels?: GhLabel[]; error?: string };
+  | { t: 'gh.labeled'; kind: 'issue' | 'pull'; number: number; labels?: GhLabel[]; error?: string }
+  /** Sent to whoever opened the issue: its number and where it is, or why it wasn't opened. */
+  | { t: 'gh.issueCreated'; id: string; number?: number; url?: string; error?: string }
+  /** Sent to whoever made the label: the label as the repository has it, or why it wasn't made. */
+  | { t: 'gh.labelCreated'; id: string; label?: GhLabel; error?: string };

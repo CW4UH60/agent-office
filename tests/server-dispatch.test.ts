@@ -4,7 +4,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -21,6 +21,7 @@ let office: Office;
 let base = '';
 let hooks = '';
 let cookie = '';
+let dataDir = '';
 const PASSWORD = 'dispatch-test';
 
 function freePort(): Promise<number> {
@@ -150,6 +151,7 @@ before(async () => {
   for (const k of Object.keys(process.env)) if (k.startsWith('AGENT_OFFICE_')) delete process.env[k];
   const port = await freePort();
   const cfg = loadConfig([project, '--home', home, '--projects', path.join(tmp, 'projects'), '--port', String(port), '--password', PASSWORD, '--no-open', '--weather', 'clear', '--agent', claude]);
+  dataDir = cfg.dataDir;
   office = await startServer(cfg, { publicDir });
   base = `http://127.0.0.1:${port}`;
   hooks = `http://127.0.0.1:${office.hookPort}`;
@@ -177,6 +179,8 @@ test('answers the open routes before anyone signs in', async () => {
   assert.equal(asset.status, 200);
   assert.equal(asset.headers.get('cache-control'), 'public, max-age=31536000, immutable');
   assert.equal((await get('/assets/missing.js')).status, 404);
+  // An encoded slash doesn't walk out of assets/ to a page that wants a session.
+  assert.equal((await get('/assets/..%2findex.html')).status, 404);
 
   // Everything else waits for a session.
   const home = await get('/');
@@ -261,13 +265,12 @@ test('welcomes a browser and dispatches what it sends', async () => {
   assert.equal(welcome.project?.name, floor.project.name);
   assert.deepEqual(welcome.me, { admin: true });
   assert.deepEqual(welcome.workers, []);
-  assert.equal(welcome.floors.length, 1);
-  assert.equal(welcome.floors[0].id, floor.id);
+  assert.deepEqual(welcome.floors.map((f) => f.id), [floor.id, '@operations']);
   const ada = welcome.peers.find((p) => p.id === welcome.you);
   assert.equal(ada?.name, 'Ada');
   assert.equal(ada?.color, '#ff8a5b');
   assert.equal(ada?.floor, floor.id);
-  assert.deepEqual(Object.keys(welcome).slice(-17), ['floor', 'project', 'workers', 'issues', 'pulls', 'queue', 'decor', 'plan', 'services', 'dog', 'ball', 'cars', 'jail', 'jukebox', 'whiteboard', 'meeting', 'cabinet']);
+  assert.deepEqual(Object.keys(welcome).slice(-19), ['floor', 'project', 'workers', 'issues', 'pulls', 'queue', 'decor', 'plan', 'services', 'dog', 'ball', 'cars', 'jail', 'jukebox', 'whiteboard', 'meeting', 'cabinet', 'outOfTokens', 'workerAccess']);
 
   a.send({ t: 'ping', at: 42 });
   const pong = await a.take('pong');
@@ -427,6 +430,12 @@ test('settings, accounts, sign-ins and the boards answer as before', async () =>
   assert.deepEqual(await a.take('gh.commented'), { t: 'gh.commented', kind: 'issue', number: 3, error: 'The comment is empty' });
   a.send({ t: 'gh.labels', kind: 'pull', number: 3, add: [], remove: [''] });
   assert.deepEqual(await a.take('gh.labeled'), { t: 'gh.labeled', kind: 'pull', number: 3, error: 'No labels to change' });
+  a.send({ t: 'gh.newIssue', id: 'i1', title: '   ', body: 'x', labels: [] });
+  assert.deepEqual(await a.take('gh.issueCreated'), { t: 'gh.issueCreated', id: 'i1', error: 'Give the issue a title' });
+  a.send({ t: 'gh.newLabel', id: 'l1', name: 'bug', color: 'red' });
+  assert.deepEqual(await a.take('gh.labelCreated'), { t: 'gh.labelCreated', id: 'l1', error: 'Pick a color for the label (six hex digits, like #d73a4a)' });
+  a.send({ t: 'gh.newLabel', id: 'l2', name: ' ', color: '#d73a4a' });
+  assert.deepEqual(await a.take('gh.labelCreated'), { t: 'gh.labelCreated', id: 'l2', error: 'Give the label a name' });
   a.send({ t: 'queue.add', prompt: 'x', provider: 'nope' });
   await warned('Unknown agent provider');
   a.send({ t: 'meeting.start', pattern: 'debate', prompt: 'x', roles: [], provider: 'nope' });
@@ -472,6 +481,17 @@ test('settings, accounts, sign-ins and the boards answer as before', async () =>
   await a.close();
 });
 
+test('an admin sees the keys, which start with none', async () => {
+  const b = await Browser.open();
+  await b.take('welcome');
+  b.send({ t: 'keys.get' });
+  const { state } = await b.take('keys');
+  assert.deepEqual([state.credentials, state.policies, state.pending, state.leases], [[], [], [], []]);
+  assert.equal(state.targets.accounts[0].id, 'office');
+  assert.deepEqual(state.targets.floors.map((f) => f.id), [office.floors()[0].id, '@operations']);
+  await b.close();
+});
+
 test('the hook server answers only workers, with their own token', async () => {
   const hook = (p: string, init: RequestInit = {}) => fetch(hooks + p, init);
   assert.equal((await hook('/hooks/claude?worker=nobody', { method: 'POST', body: '{}' })).status, 401);
@@ -483,4 +503,71 @@ test('the hook server answers only workers, with their own token', async () => {
     assert.equal(res.status, 401);
     assert.match(((await res.json()) as { error: string }).error, /AGENT_OFFICE_WORKER_ID/);
   }
+});
+
+test('a dispatch that is JSON but not an object is refused, not left hanging', async () => {
+  const token = readFileSync(path.join(dataDir, 'dispatch-token'), 'utf8').trim();
+  for (const body of ['null', '[]', '7']) {
+    const res = await fetch(`${hooks}/office/dispatch`, { method: 'POST', body, headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
+    assert.equal(res.status, 400, body);
+  }
+});
+
+test('a member is refused what only admins do: upgrading, the team webhook, and who can SSH in', async () => {
+  const admin = await Browser.open('?name=Ada');
+  await admin.take('welcome');
+  admin.send({ t: 'accounts.invite', name: 'Gus', role: 'member' });
+  const invite = (await admin.take('accounts.invited')).invite!;
+  const joined = await fetch(`${base}/api/join`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: invite.token, name: 'Gus', password: 'a long enough password' }) });
+  assert.equal(joined.status, 200);
+  const member = await Browser.open('?name=Gus', { cookie: joined.headers.getSetCookie()[0].split(';')[0], origin: base });
+  assert.equal((await member.take('welcome')).me.admin, false);
+
+  const refused = async (msg: unknown, why: RegExp) => {
+    member.send(msg);
+    assert.match((await member.take('toast', (m) => m.level === 'warn')).text, why);
+  };
+  await refused({ t: 'upgrade.start' }, /Only admins can upgrade/);
+  await refused({ t: 'notify.webhook', url: 'https://hooks.slack.com/services/T/B/x' }, /Only admins can change the team notifications/);
+  await refused({ t: 'notify.test' }, /Only admins can test/);
+  await refused({ t: 'team.remove', name: 'ada' }, /Only admins can remove/);
+  member.send({ t: 'team.invite', github: 'octocat' });
+  assert.deepEqual(await member.take('team.invited'), { t: 'team.invited', github: 'octocat', error: 'Only admins can invite teammates' });
+  member.ws.close();
+  admin.ws.close();
+});
+
+/** What `get` finds, once it does (within a few seconds). */
+async function waitFor<T>(get: () => T | undefined, ms = 5000): Promise<T> {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 25))) {
+    const v = get();
+    if (v !== undefined) return v;
+  }
+  throw new Error('timed out');
+}
+
+test("a member hires as their own account, and a dispatch with accounts needs someone's visitor code", async () => {
+  const admin = await Browser.open('?name=Ada');
+  assert.equal((await admin.take('welcome')).me.admin, true, 'the shared password is an admin guest');
+  admin.send({ t: 'accounts.invite', name: 'Hal', role: 'member' });
+  const invite = (await admin.take('accounts.invited')).invite!;
+  const joined = await fetch(`${base}/api/join`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: invite.token, name: 'Hal', password: 'a long enough password' }) });
+  assert.equal(joined.status, 200);
+  const member = await Browser.open('?name=Hal', { cookie: joined.headers.getSetCookie()[0].split(';')[0], origin: base });
+  assert.equal((await member.take('welcome')).me.admin, false);
+  const floor = office.floors()[0];
+
+  // A shell needs no sign-in of its own: it's hired, and runs as Hal, not as the office.
+  member.send({ t: 'worker.spawn', deskId: 'desk-1', kind: 'shell' });
+  const shell = await waitFor(() => floor.workers.list().find((w) => w.deskId === 'desk-1'));
+  assert.ok(floor.workers.ownerOf(shell.id), 'it runs as his account');
+  await floor.workers.kill(shell.id);
+
+  // From outside, with accounts in the office now: the token alone doesn't say who's asking.
+  const token = readFileSync(path.join(dataDir, 'dispatch-token'), 'utf8').trim();
+  const res = await fetch(`${hooks}/office/dispatch`, { method: 'POST', body: JSON.stringify({ prompt: 'fix the login' }), headers: { authorization: `Bearer ${token}` } });
+  assert.equal(res.status, 403);
+  assert.match(((await res.json()) as { error: string }).error, /visitor code/);
+  member.ws.close();
+  admin.ws.close();
 });

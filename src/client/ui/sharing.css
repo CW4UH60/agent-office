@@ -1,0 +1,10 @@
+/* ☰ → Sharing: who else may use your workers. */
+.sharing .share-worker { border: 3px solid var(--ink); border-radius: 14px; padding: 10px 12px; margin: 10px 0; background: #fff; }
+.sharing .share-worker h3 { margin: 0 0 6px; font-size: 16px; }
+.sharing .share-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; flex-wrap: wrap; }
+.sharing .share-row .who { flex: 1 1 140px; font-weight: 700; }
+.sharing .share-row input[type='number'] { width: 96px; font: inherit; border: 2px solid var(--ink); border-radius: 10px; padding: 2px 6px; }
+.sharing .share-row .used { color: var(--muted); font-size: 13px; min-width: 110px; }
+.sharing .share-row .used.spent { color: var(--bad); font-weight: 800; }
+.sharing .share-row input.bad { border-color: var(--bad); }
+.sharing .share-row .who { cursor: pointer; }

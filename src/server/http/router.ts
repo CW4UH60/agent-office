@@ -3,6 +3,7 @@ import type { Session } from '../auth.js';
 import { RELAY_LOGIN, relayRequest, signInPage, stoppedPage, tunneledService } from '../relay.js';
 import type { Ctx } from '../office/context.js';
 import { login, loginOptions } from './routes/auth.js';
+import { accessSession, lobby, signInFailed } from './routes/cf-access.js';
 import { send } from './util.js';
 
 /** A request a route answers: `path` is the URL's path, decoded. */
@@ -64,9 +65,16 @@ export function requestHandler(ctx: Ctx, routes: readonly Route[]) {
       const r: RouteRequest = { req, res, url, path: p };
       for (const route of open) if (route.auth === 'public' && matches(route, req.method, p)) return await route.handle(ctx, r);
 
-      const session = auth.fromRequest(req);
+      let session = auth.fromRequest(req);
+      // Behind Cloudflare Access, its token signs people in by itself, or sends them to the lobby.
+      if (!session) {
+        const via = await accessSession(ctx, req);
+        if (via && 'lobby' in via) return lobby(ctx, r, via.lobby);
+        session = via?.session;
+      }
       if (!session) {
         if (p.startsWith('/api/')) return send(res, 401, { error: 'Not logged in' });
+        if (signInFailed(ctx, r)) return;
         // Back to the 2D view after signing in, if that's where they were going.
         res.writeHead(302, { location: p === '/lite' ? '/login?next=/lite' : '/login' }).end();
         return;

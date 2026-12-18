@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { TaskQueue, type QueueWorkers } from '../src/server/queue.js';
-import type { AgentEffort, AgentProvider, WorkerInfo } from '../src/shared/protocol.js';
+import { CARRIED_IDLE_MS, SETTLE_MS, TaskQueue, type QueueWorkers } from '../src/server/queue.js';
+import type { AgentEffort, AgentProvider, GhPull, WorkerInfo } from '../src/shared/protocol.js';
 
 function fixture(defaultProvider: AgentProvider = 'claude') {
   const dir = mkdtempSync(path.join(tmpdir(), 'office-queue-'));
@@ -421,4 +421,130 @@ test("a queue worker that switches to a branch of its own takes its task's branc
     headRefName: 'fix-login', baseRefName: 'main', createdAt: new Date().toISOString(), updatedAt: '', additions: 0, deletions: 0, checks: 'none', body: '', closes: [],
   }]);
   assert.equal(q.state().tasks[0].pr?.number, 242);
+});
+
+/** The pull request a queue worker opened from its worktree branch, as GitHub lists it. */
+function pullFrom(w: WorkerInfo, number: number, state: GhPull['state']): GhPull {
+  return { number, title: 'Fix', url: `https://example.test/pull/${number}`, state, isDraft: false, headRefName: w.worktree!.branch, closes: [], createdAt: new Date().toISOString() } as unknown as GhPull;
+}
+
+test('the next task takes the desk of a finished worker whose PR merged and that someone has looked at, instead of a new desk', (t) => {
+  const f = fixture(); t.after(() => f.close());
+  const q = f.open(undefined, true);
+  q.add('One', 'Tester');
+  const first = f.workers[0];
+  first.status = 'done'; q.onWorker(first);
+  q.onPulls([pullFrom(first, 7, 'OPEN')]);
+
+  // Its PR is still open: it may be needed for the review, so the next task gets a desk of its own.
+  first.acked = true;
+  q.add('Two', 'Tester');
+  assert.equal(f.workers.length, 2);
+  const second = f.workers[1];
+  assert.notEqual(second.deskId, first.deskId);
+  second.status = 'done'; q.onWorker(second);
+  q.onPulls([pullFrom(first, 7, 'MERGED'), pullFrom(second, 8, 'MERGED')]);
+
+  // Both merged, but nobody has looked at the second yet: the first one's desk is the one reused.
+  q.add('Three', 'Tester');
+  assert.deepEqual(f.workers.map((w) => w.id), ['worker-1', 'worker-2']);
+  assert.equal(f.workers[1].deskId, first.deskId);
+
+  // Looked at, but its terminal is open: it stays.
+  second.acked = true; second.viewers = ['Tester'];
+  q.add('Four', 'Tester');
+  assert.equal(f.workers.length, 3);
+  assert.ok(f.workers.includes(second));
+});
+
+test('a worker left idle after a restart, its PR merged, is reused too', (t) => {
+  const f = fixture(); t.after(() => f.close());
+  const q = f.open(undefined, true);
+  q.add('One', 'Tester');
+  const first = f.workers[0];
+  first.status = 'done'; q.onWorker(first);
+  q.onPulls([pullFrom(first, 7, 'MERGED')]);
+  first.status = 'idle'; first.acked = true; q.onWorker(first);
+  q.add('Two', 'Tester');
+  assert.deepEqual(f.workers.map((w) => [w.id, w.deskId]), [['worker-1', first.deskId]]);
+});
+
+test('a finished worker with no PR is reused once it has been looked at and has had time to open one', (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const f = fixture(); t.after(() => f.close());
+  const q = f.open();
+  q.add('One', 'Tester');
+  const first = f.workers[0];
+  first.status = 'done'; first.acked = true; q.onWorker(first);
+  q.add('Two', 'Tester');
+  assert.equal(f.workers.length, 2, 'just finished: its PR may not be listed yet');
+  f.workers[1].status = 'done'; q.onWorker(f.workers[1]);
+  t.mock.timers.tick(SETTLE_MS);
+  q.add('Three', 'Tester');
+  assert.deepEqual(f.workers.map((w) => w.id), ['worker-1', 'worker-2']);
+  assert.equal(f.workers[1].deskId, first.deskId);
+});
+
+test('a task waiting on the limit of workers at once is not held up, and a merge seats nobody new by itself', (t) => {
+  const f = fixture(); t.after(() => f.close());
+  const q = f.open(undefined, true); q.setLimit(1);
+  q.add('One', 'Tester'); q.add('Two', 'Tester');
+  const first = f.workers[0];
+  first.status = 'done'; first.acked = true; q.onWorker(first);
+  // The second task had a free slot and a free desk, and the first worker's PR wasn't merged yet.
+  assert.equal(f.workers.length, 2);
+  q.onPulls([pullFrom(first, 7, 'MERGED')]);
+  assert.equal(f.workers.length, 2, 'nothing is queued: the merged worker stays until a task wants its desk');
+});
+
+test('a task whose worker outlives a restart is still running, and nobody else is hired for it', async (t) => {
+  const f = fixture(); t.after(() => f.close());
+  const q = f.open(); q.setLimit(1);
+  q.add('First', 'Tester'); q.add('Second', 'Tester');
+  q.shutdown();
+  // The office comes back: until its workers do, they all read as asleep.
+  f.workers[0].status = 'offline';
+  let back!: () => void;
+  const restored = f.open();
+  restored.hold(new Promise<void>((resolve) => { back = resolve; }));
+  restored.pump();
+  assert.deepEqual(restored.state().tasks.map((x) => x.status), ['running', 'queued']);
+  // Its terminal was still going: the task carries on and keeps its slot.
+  f.workers[0].status = 'working';
+  back(); await new Promise((r) => setImmediate(r));
+  assert.deepEqual(restored.state().tasks.map((x) => x.status), ['running', 'queued']);
+  assert.equal(f.workers.length, 1);
+  // It finishes like any other, and the next task is seated.
+  f.workers[0].status = 'done'; restored.onWorker(f.workers[0]);
+  assert.deepEqual(restored.state().tasks.map((x) => [x.status, x.outcome]), [['done', 'done'], ['running', undefined]]);
+});
+
+test('a task carried over a restart stops when its worker is gone, asleep, or left at its prompt', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const f = fixture(); t.after(() => f.close());
+  const q = f.open(); q.setLimit(4);
+  q.add('Gone', 'Tester'); q.add('Asleep', 'Tester'); q.add('At its prompt', 'Tester'); q.add('Waking', 'Tester');
+  q.shutdown();
+  f.workers.shift();
+  const [asleep, prompt, waking] = f.workers;
+  for (const w of f.workers) w.status = 'offline';
+  const restored = f.open();
+  restored.hold(Promise.resolve());
+  restored.setLimit(0);
+  asleep.status = 'offline'; prompt.status = 'idle'; waking.status = 'starting';
+  await new Promise((r) => setImmediate(r));
+  const stand = () => restored.state().tasks.map((x) => [x.status, x.error]);
+  const restarted = 'The office restarted while it was running';
+  assert.deepEqual(stand(), [['done', restarted], ['done', restarted], ['running', undefined], ['running', undefined]]);
+  // On its way to its turn, a worker waking up passes through its prompt: that's not stopping.
+  waking.status = 'idle'; restored.onWorker(waking);
+  waking.status = 'working'; restored.onWorker(waking);
+  t.mock.timers.tick(CARRIED_IDLE_MS);
+  restored.pump();
+  assert.deepEqual(stand(), [['done', restarted], ['done', restarted], ['done', restarted], ['running', undefined]]);
+  // From then on it's a task like any other: back at its prompt mid-task doesn't end it.
+  waking.status = 'idle'; restored.onWorker(waking);
+  t.mock.timers.tick(CARRIED_IDLE_MS * 2);
+  restored.pump();
+  assert.equal(restored.state().tasks[3].status, 'running');
 });

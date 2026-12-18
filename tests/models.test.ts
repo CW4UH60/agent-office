@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isValidGrokModel, isValidMuseModel, isValidOpenCodeModel } from '../src/shared/providers.js';
-import { MODEL_LISTERS, createModelCatalogue, fetchCodexModels, fetchCursorModels, fetchGrokModels, fetchOpenCodeModels, type ModelCommandRunner } from '../src/server/models.js';
+import { MODEL_LISTERS, createModelCatalogue, fetchCodexModels, fetchCursorModels, fetchGrokModels, fetchOpenCodeModels, type ModelCommandOptions, type ModelCommandRunner } from '../src/server/models.js';
 import { AGENT_PROVIDERS, PROVIDER_META } from '../src/shared/providers.js';
 
 test('OpenCode model ids require provider/model and reject whitespace or control characters', () => {
@@ -16,7 +16,7 @@ test('OpenCode model ids require provider/model and reject whitespace or control
 const ids = (models: { id: string }[]) => models.map((m) => m.id);
 
 test('OpenCode catalogue invokes only the configured executable with bounded execFile options', async () => {
-  const calls: { file: string; args: string[]; options: Record<string, unknown> }[] = [];
+  const calls: { file: string; args: string[]; options: ModelCommandOptions }[] = [];
   const runner: ModelCommandRunner = async (file, args, options) => {
     calls.push({ file, args, options });
     // An OpenCode without --verbose: it's turned down, and the plain list is asked for.
@@ -62,7 +62,7 @@ test('OpenCode catalogue takes each model\'s name and its variants as the effort
 });
 
 test('Codex catalogue lists the models its own picker shows, by name, with the efforts each supports', async () => {
-  let call: { file: string; args: string[]; options: Record<string, unknown> } | undefined;
+  let call: { file: string; args: string[]; options: ModelCommandOptions } | undefined;
   const levels = (...efforts: string[]) => efforts.map((effort) => ({ effort, description: 'x' }));
   const stdout = JSON.stringify({
     models: [
@@ -136,7 +136,7 @@ test('Muse model ids are argv-safe tokens without a provider prefix', () => {
 });
 
 test('Grok catalogue parses `grok models` lines and ignores login chrome', async () => {
-  let call: { file: string; args: string[]; options: Record<string, unknown> } | undefined;
+  let call: { file: string; args: string[]; options: ModelCommandOptions } | undefined;
   const runner: ModelCommandRunner = async (file, args, options) => {
     call = { file, args, options };
     return {
@@ -173,7 +173,7 @@ test('Grok catalogue coalesces requests and caches successful results briefly', 
 });
 
 test('Cursor catalogue parses `cursor-agent models` lines, with each model\'s name, and ignores the heading and tip', async () => {
-  let call: { file: string; args: string[]; options: Record<string, unknown> } | undefined;
+  let call: { file: string; args: string[]; options: ModelCommandOptions } | undefined;
   const runner: ModelCommandRunner = async (file, args, options) => {
     call = { file, args, options };
     return {

@@ -1,8 +1,14 @@
 // Workers at their desks and the board agents at their kiosks: hiring them, their terminals, their
 // worktrees and pull requests.
 import { MAX_REPOS, type RepoSource } from '../../workers.js';
+import { cantHireAs, guestHire } from '../../workers/hiring.js';
 import { OPEN_CODE_MODEL_MAX } from '../../../shared/providers.js';
+import { DESK_BY_ID } from '../../../shared/layout.js';
+import { isOperationsFloor } from '../../../shared/floors.js';
+import { ROLE_META, isWorkerRole, type WorkerRole } from '../../../shared/roles.js';
 import { isAgentEffort, isAgentProvider, type WorkerClientMsg } from '../../../shared/protocol.js';
+import { cantSendHome, cantUse } from '../../office/access.js';
+import { throttle } from '../../office/client.js';
 import { issueNumber, num, str } from '../../office/input.js';
 import { here, workerOf } from './common.js';
 import type { FeatureHooks, HandlerMap, ViewPieces } from './types.js';
@@ -20,6 +26,9 @@ export const workerHandlers = {
     const who = c.peer.name;
     const floor = here(ctx, c);
     if (!floor) return;
+    // Agents and shells alike: as your account, or as the office on the shared password (see workers/hiring.ts).
+    const no = cantHireAs(floor.workers.hiring, c.accountId);
+    if (no) return ctx.warn(c, no);
     const kind = msg.kind === 'shell' ? 'shell' : 'agent';
     if (kind === 'agent' && msg.provider !== undefined && (!isAgentProvider(msg.provider) || !floor.project.agentProviders.includes(msg.provider))) {
       ctx.warn(c, 'Unknown agent provider');
@@ -27,34 +36,47 @@ export const workerHandlers = {
     }
     const model = msg.model === undefined ? undefined : str(msg.model, OPEN_CODE_MODEL_MAX + 1);
     const effort = isAgentEffort(msg.effort) ? msg.effort : undefined;
+    // The job it's hired for: the one picked, or for 'auto' the one the office's model reads off its prompt.
+    const desk = kind === 'agent' && !DESK_BY_ID.get(str(msg.deskId, 32))?.station;
+    let role: WorkerRole | undefined = desk && isWorkerRole(msg.role) ? msg.role : undefined;
+    const task = desk && msg.role === 'auto' ? str(msg.prompt, 20000).trim() : '';
     // Other floors' projects to work in too, each in a worktree of its own.
     const repos: RepoSource[] = [];
     for (const id of Array.isArray(msg.repos) ? [...new Set(msg.repos.slice(0, MAX_REPOS + 1).map((x) => str(x, 64)))] : []) {
       const other = ctx.floors.get(id);
+      if (other && isOperationsFloor(other)) return ctx.warn(c, 'Operations has no project to work in');
       if (!other || other === floor) return ctx.warn(c, other ? "The worker's own floor's project is already in its workspace" : 'That project is no longer in the building');
       repos.push({ floor: other.id, name: other.def.name, repo: other.def.repo, dir: other.dir });
     }
     // A shell is theirs too: `claude auth login` or `gh auth login` typed there signs them in.
     const hire = () => {
-      const r = floor.workers.spawn(str(msg.deskId, 32), who, str(msg.prompt, 20000) || undefined, msg.worktree === true, kind, msg.provider, model, effort, undefined, c.accountId, repos, msg.via === 'herald' ? 'herald' : undefined);
+      const r = floor.workers.spawn(str(msg.deskId, 32), who, str(msg.prompt, 20000) || undefined, msg.worktree === true, kind, msg.provider, model, effort, undefined, c.accountId, repos, { ...(msg.via === 'herald' ? { via: 'herald' as const } : {}), ...(role ? { role } : {}), office: guestHire(c.accountId), person: true });
       const issue = kind === 'agent' ? issueNumber(msg.issue) : undefined;
       const across = repos.length ? ` across ${[floor.def.name, ...repos.map((x) => x.name)].join(' + ')}` : '';
       if (typeof r === 'string') ctx.warn(c, r);
-      else ctx.toastFloor(floor, kind === 'shell' ? `${who} opened a shell at a desk` : `${who} hired ${r.name}${issue ? ` for issue #${issue}` : r.prompt ? ' with a task' : ''}${across}`);
+      else ctx.toastFloor(floor, kind === 'shell' ? `${who} opened a shell at a desk` : `${who} hired ${r.name}${r.role ? ` as a ${ROLE_META[r.role].label.toLowerCase()}` : ''}${issue ? ` for issue #${issue}` : r.prompt ? ' with a task' : ''}${across}`);
       if (typeof r !== 'string' && issue) ctx.takeIssue(c, floor, issue);
     };
     // Every project it gets a worktree of starts from what's on GitHub.
     const fresh = [floor, ...repos.map((x) => ctx.floors.get(x.floor)!)];
-    ctx.withSignIn(c, kind === 'agent' ? ctx.claudeFor(msg.provider ?? floor.workers.officeDefault.provider) : undefined, () => (msg.worktree === true ? ctx.withFreshBase(c, fresh, hire) : hire()));
+    const start = () => ctx.withSignIn(c, kind === 'agent' ? ctx.claudeFor(msg.provider ?? floor.workers.officeDefault.provider) : undefined, () => (msg.worktree === true ? ctx.withFreshBase(c, fresh, hire) : hire()));
+    if (!task) return start();
+    void floor.workers.matchRole(task).then((m) => {
+      role = m.role;
+      // The floor may have closed while the model was reading.
+      if (ctx.floors.get(floor.id) === floor) start();
+    });
   },
   'worker.resume'(ctx, c, msg) {
     const w = workerOf(ctx, msg.workerId);
-    ctx.warn(c, w ? w.floor.workers.resume(w.wid) : 'No such worker');
+    ctx.warn(c, w ? (cantUse(ctx, c, w) ?? w.floor.workers.resume(w.wid)) : 'No such worker');
   },
   'worker.kill'(ctx, c, msg) {
     const who = c.peer.name;
     const w = workerOf(ctx, msg.workerId);
     if (!w) return;
+    const no = cantSendHome(ctx, c, w);
+    if (no) return ctx.warn(c, no);
     const { floor, info } = w;
     // The worker leaves right away; its worktree is dealt with after that, and the outcome follows.
     const done = floor.sendHome(info.id, CLEANUPS.has(String(msg.cleanup)) ? msg.cleanup : undefined);
@@ -75,9 +97,11 @@ export const workerHandlers = {
     const who = c.peer.name;
     const w = workerOf(ctx, msg.workerId);
     if (!w) return;
+    const no = cantUse(ctx, c, w, false);
+    if (no) return ctx.warn(c, no);
     const { floor } = w;
     // With `all`, every worker on the floor whose worktree was deleted, this one first.
-    const ids = [w.wid, ...(msg.all === true ? floor.workers.list().filter((x) => x.lost && x.id !== w.wid).map((x) => x.id) : [])];
+    const ids = [w.wid, ...(msg.all === true ? floor.workers.list().filter((x) => x.lost && x.id !== w.wid && !cantUse(ctx, c, { floor, info: x }, false)).map((x) => x.id) : [])];
     void (async () => {
       const names: string[] = [];
       const notes: string[] = [];
@@ -116,7 +140,7 @@ export const workerHandlers = {
   'worker.prompt'(ctx, c, msg) {
     const who = c.peer.name;
     const w = workerOf(ctx, msg.workerId);
-    const err = w ? w.floor.workers.prompt(w.wid, str(msg.prompt, 20000), who) : 'No such worker';
+    const err = w ? (cantUse(ctx, c, w) ?? w.floor.workers.prompt(w.wid, str(msg.prompt, 20000), who)) : 'No such worker';
     ctx.warn(c, err);
     const issue = w?.info.kind === 'agent' ? issueNumber(msg.issue) : undefined;
     if (w && !err && issue) {
@@ -131,8 +155,14 @@ export const workerHandlers = {
     const deskId = str(msg.deskId, 32);
     // Nobody there yet: whoever asks first hires it, on their own sign-ins.
     const hires = !floor.workers.deskOccupied(deskId);
+    const cant = hires ? cantHireAs(floor.workers.hiring, c.accountId) : undefined;
+    if (cant) return ctx.warn(c, cant);
+    // Someone hired it already: it runs on their sign-ins, and is theirs like any worker of theirs.
+    const there = floor.workers.list().find((x) => x.deskId === deskId);
+    const no = there && cantUse(ctx, c, { floor, info: there });
+    if (no) return ctx.warn(c, no);
     ctx.withSignIn(c, hires ? ctx.claudeFor(floor.workers.officeDefault.provider) : undefined, () => {
-      const r = floor.workers.station(deskId, who, str(msg.prompt, 20000), c.accountId);
+      const r = floor.workers.station(deskId, who, str(msg.prompt, 20000), c.accountId, guestHire(c.accountId));
       if (typeof r === 'string') ctx.warn(c, r);
       else if (r.hired) ctx.toastFloor(floor, `${who} asked the ${r.info.name} something`);
     });
@@ -141,8 +171,11 @@ export const workerHandlers = {
     const who = c.peer.name;
     const w = workerOf(ctx, msg.workerId);
     if (!w) return;
+    const no = cantUse(ctx, c, w, false);
+    if (no) return ctx.warn(c, no);
     const { floor, wid } = w;
-    ctx.withGitHub(c, (as) => void floor.workers.openPr(wid, who, as).then((r) => {
+    // On a GitLab floor it goes out as the worker's own GitLab identity (Floor.prAs).
+    ctx.withGitHub(c, (as) => void floor.workers.openPr(wid, who, floor.prAs(wid, as)).then((r) => {
       if (typeof r === 'string') return ctx.warn(c, r);
       const info = floor.workers.get(wid);
       const name = info?.name ?? 'the worker';
@@ -167,7 +200,12 @@ export const workerHandlers = {
   },
   'term.input'(ctx, c, msg) {
     const who = c.peer.name;
-    if (c.attached.has(msg.workerId)) ctx.workerFloor(msg.workerId)?.workers.write(msg.workerId, str(msg.data, 64 * 1024), who);
+    const w = c.attached.has(msg.workerId) ? workerOf(ctx, msg.workerId) : undefined;
+    if (!w) return;
+    // Watching is everyone's; typing is using it. Said once in a while, not for every key.
+    const no = cantUse(ctx, c, w);
+    if (no) return void (throttle(c, `term.no:${w.wid}`, 5000) && ctx.warn(c, no));
+    w.floor.workers.write(w.wid, str(msg.data, 64 * 1024), who);
   },
   'term.typing'(ctx, c, msg) {
     // Everyone else in that terminal sees who's typing. A typist says so about once a second.

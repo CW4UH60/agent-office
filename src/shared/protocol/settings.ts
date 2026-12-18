@@ -2,7 +2,7 @@
 
 import type { CustomMap } from '../maps/index.js';
 import type { PromptId } from '../prompts.js';
-import type { AgentChoice } from './agents.js';
+import type { AgentChoice, AgentEffort, AgentProvider } from './agents.js';
 
 /**
  * The prompts the office writes for workers by itself (shared/prompts.ts) and the worker everyone
@@ -170,6 +170,116 @@ export interface LeaveOnMergeState {
   at?: number;
 }
 
+/**
+ * When a hand-off happens: a worker opened a pull (merge) request, finished a task, or (`asked`)
+ * someone's worker handed work to the rule's owner with `office-workers handoff`.
+ */
+export type HandoffWhen = 'pr' | 'done' | 'asked';
+
+/**
+ * Whose workers set an account's rule off: only its owner's (`mine`), anyone's, or one account's (its id).
+ * Another account's go through the owner's trust list (see HandoffsState.trust).
+ */
+export type HandoffSource = 'mine' | 'anyone' | (string & {});
+
+/** What the worker it's handed to does: review it, test it, or what the rule says (`text`). */
+export type HandoffDo = 'review' | 'test' | 'custom';
+
+/**
+ * A hand-off rule (⚙️ Settings → Workers): when a worker on `from` (any agent, when unset) opens a
+ * pull request or finishes a task, the office seats a worker on `to` with what the first one did,
+ * to review or test it, or to do what `text` says. Rules are the same on every floor unless `floor`
+ * names one. The workers a hand-off seats never set one off themselves.
+ */
+export interface HandoffRule {
+  id: string;
+  on: boolean;
+  when: HandoffWhen;
+  from?: AgentProvider;
+  to: AgentProvider;
+  model?: string;
+  effort?: AgentEffort;
+  do: HandoffDo;
+  /** For `custom`: the task, with {{worker}}, {{pr}}, {{url}}, {{task}} and {{branch}} filled in. */
+  text?: string;
+  /** Only on this floor (its id); every floor when unset. */
+  floor?: string;
+  /**
+   * The account the rule belongs to: whoever made it, the one that receives the work. The workers it
+   * seats run on that account's sign-ins. Unset: a building-wide rule from before accounts, or made on
+   * the shared password, which admins look after and whose workers run as the office.
+   */
+  owner?: string;
+  /** For an account's rule: whose workers set it off (`mine` when unset). */
+  source?: HandoffSource;
+  /** Its owner's account is gone: it sets nothing off until an admin makes it theirs or the building's, or takes it away. */
+  orphan?: true;
+  by: string;
+  at: number;
+}
+
+/** What a hand-off rule is made of, as ⚙️ Settings sends it: an `id` changes that rule. Its owner is whoever sends it. */
+export type HandoffRuleInput = Omit<HandoffRule, 'id' | 'by' | 'at' | 'owner' | 'orphan'> & { id?: string };
+
+/** What another account's worker handed over: links and a short note, all of it checked and none of it instructions. */
+export interface HandoffPayload {
+  /** The pull (merge) request's address, on the floor's own project. */
+  pr?: string;
+  branch?: string;
+  /** At most 80 characters. */
+  title?: string;
+  /** At most 500 characters; shown as plain text, and quoted to the receiving worker as data. */
+  note?: string;
+}
+
+/**
+ * A hand-off from an account the receiver doesn't trust, waiting for their OK (⚙️ Settings →
+ * Hand-offs). It goes after 7 days.
+ */
+export interface PendingHandoff extends HandoffPayload {
+  id: string;
+  /** The sending worker's owner: an account's id, or 'office'. */
+  from: string;
+  /** Their name, as it was. */
+  fromName: string;
+  floor: string;
+  worker: { id: string; name: string };
+  /** The rule it set off; none when it was handed over with no `asked` rule to take it. */
+  rule?: string;
+  at: number;
+  expires: number;
+}
+
+/**
+ * Hand-offs as one person sees them: the rules they may see (their own, the building-wide ones, and
+ * every rule for admins), the accounts they trust, what waits for their OK, and everyone's names to
+ * pick from. Each person gets their own.
+ */
+export interface HandoffsState {
+  rules: HandoffRule[];
+  /** Your own account's id; missing on the shared password. */
+  you?: string;
+  /** Account ids (or 'office') whose workers' hand-offs run without asking, and whose workers may direct yours. */
+  trust?: string[];
+  pending?: PendingHandoff[];
+  /** Every account, by id and name only, for the trust list. */
+  people?: { id: string; name: string }[];
+}
+
+/** ⚙️ Settings → Hand-offs. */
+export type HandoffsClientMsg =
+  /** Add a hand-off rule, or change the one with that id. */
+  | { t: 'handoffs.save'; rule: HandoffRuleInput }
+  /** Take a hand-off rule away. */
+  | { t: 'handoffs.remove'; id: string }
+  /** Trust an account (its id, or 'office'), or stop. */
+  | { t: 'handoffs.trust'; account: string; on: boolean }
+  /** Take a hand-off that waits for your OK: by its rule, or with the agent and task picked here. */
+  | { t: 'handoffs.accept'; id: string; to?: AgentProvider; do?: 'review' | 'test' }
+  | { t: 'handoffs.decline'; id: string }
+  /** Admins: take over a rule whose owner's account is gone, as your own or as a building-wide one. It stays off until you turn it on. */
+  | { t: 'handoffs.adopt'; id: string; as: 'mine' | 'office' };
+
 export type SettingsClientMsg =
   /** Set the office's Slack / Discord webhook; '' removes it. */
   | { t: 'notify.webhook'; url: string }
@@ -190,7 +300,8 @@ export type SettingsClientMsg =
   /** Rewrite one of the office's prompts (admins only); null puts the default back. */
   | { t: 'prompts.set'; id: PromptId; text: string | null }
   /** Pick the worker everyone starts on (admins only); null goes back to the office's --agent. */
-  | { t: 'prompts.agent'; choice: AgentChoice | null };
+  | { t: 'prompts.agent'; choice: AgentChoice | null }
+  | HandoffsClientMsg;
 
 export type SettingsServerMsg =
   | { t: 'upgrade'; state: UpgradeState }
@@ -201,4 +312,5 @@ export type SettingsServerMsg =
   | { t: 'theme'; state: ThemeState }
   | { t: 'map'; state: MapState }
   | { t: 'prompts'; state: PromptsState }
-  | { t: 'leaveOnMerge'; state: LeaveOnMergeState };
+  | { t: 'leaveOnMerge'; state: LeaveOnMergeState }
+  | { t: 'handoffs'; state: HandoffsState };

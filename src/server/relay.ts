@@ -68,7 +68,16 @@ function upstreamHeaders(req: http.IncomingMessage, svc: ServiceInfo): http.Outg
 
 export function relayRequest(req: http.IncomingMessage, res: http.ServerResponse, svc: ServiceInfo) {
   const up = http.request({ host: svc.host, port: svc.port, method: req.method, path: req.url, headers: upstreamHeaders(req, svc) }, (ur) => {
-    res.writeHead(ur.statusCode ?? 502, ur.statusMessage, ur.headers);
+    // Node reads answers it won't write back out (a status of 099, a control character in the
+    // reason), and a throw in here is nobody's to catch: it would take the office down.
+    try {
+      res.writeHead(ur.statusCode ?? 502, ur.statusMessage, ur.headers);
+    } catch {
+      ur.resume();
+      up.destroy();
+      if (res.headersSent) return void res.destroy();
+      return page(res, 502, 'Bad answer', `The server on port ${svc.port} (<code>${esc(svc.command)}</code>) answered with something that isn't valid HTTP.`);
+    }
     ur.pipe(res);
   });
   up.on('error', () => {

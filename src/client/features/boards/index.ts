@@ -12,6 +12,8 @@ import { openBoard } from '../../ui/boards';
 import { inProgress } from '../../ui/github/progress';
 import type { BoardActions } from '../../ui/github/prompts';
 import { clip } from '../../ui/dom';
+import { forgeText } from '../../ui/forge';
+import { setPlaneText } from '../../world/toon';
 import { openIssue } from '../../ui/pull';
 import { openServices } from '../../ui/services';
 import { BoardTexture, QueueBoardTexture, ServicesBoardTexture } from './world';
@@ -85,7 +87,8 @@ export function installBoards(ctx: Ctx, deps: BoardsDeps) {
   }
   const pullsTex = new BoardTexture('pulls');
   const renderPullsBoard = () => pullsTex.render(store.pulls, store.workers);
-  mountBoard(office.boardMeshes.pulls, pullsTex.texture, renderPullsBoard, ['pulls']);
+  // 'project' too: the board's words follow the floor's forge ("No open MRs" on a GitLab floor).
+  mountBoard(office.boardMeshes.pulls, pullsTex.texture, renderPullsBoard, ['pulls', 'project']);
   // PR notes name the desk they came from. Redraw when that changes, not on every worker update.
   let deskLinks = '';
   store.on('workers', () => {
@@ -116,7 +119,7 @@ export function installBoards(ctx: Ctx, deps: BoardsDeps) {
   });
   ctx.interactions.define('pulls', {
     reach: 9,
-    hint: () => boardHint('🔀 Pull request board'),
+    hint: () => boardHint(forgeText('🔀 Pull request board')),
     use: onE(() => openBoard('pulls', ctx.net, deps.boardActions())),
   });
   ctx.interactions.define('services', {
@@ -140,8 +143,16 @@ export function installBoards(ctx: Ctx, deps: BoardsDeps) {
   mountBoard(office.meetingBoard, meetingBoardTex.texture, () => meetingBoardTex.render(store.meeting), ['meeting']);
   const meetingSignTex = new MeetingSignTexture();
   mountBoard(office.meetingSign, meetingSignTex.texture, () => meetingSignTex.render(store.meeting), ['meeting']);
+  /** The sign over `w`'s PR board in the floor's words: "Merge Requests" on a GitLab floor. A map's own name for it stays. */
+  function nameBoards(w: Pick<World, 'boardMeshes'>) {
+    const sign = w.boardMeshes.pulls.userData.label as THREE.Mesh | undefined;
+    if (sign) setPlaneText(sign, forgeText);
+  }
+  nameBoards(office);
+  store.on('project', () => nameBoards(ctx.world()));
   /** Puts every board's texture up on `w`'s boards. */
   function dressBoards(w: World) {
+    nameBoards(w);
     showOn(w.boardMeshes.issues, issuesTex.texture);
     showOn(w.boardMeshes.pulls, pullsTex.texture);
     showOn(w.boardMeshes.services, servicesTex.texture);

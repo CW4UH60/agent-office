@@ -2,8 +2,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadConfig, ensureSelfSigned } from './config.js';
 import { startServer } from './server.js';
+import { takeOfficeLock } from './office-lock.js';
 import { tildify } from './building.js';
 import { openBrowser } from './browser.js';
+import { isOperationsFloor } from '../shared/floors.js';
 
 const argv = process.argv.slice(2);
 if (argv[0] === 'prune') {
@@ -30,6 +32,14 @@ const atTerminal = interactive();
 // A new office started in a terminal: where projects go, GitHub, and the first floor, before it opens.
 if (!cfg.project && atTerminal) await welcome(cfg);
 
+// Before anything opens: a second office in the same folder would fight the first for its workers.
+const unlock = await takeOfficeLock(cfg.dataDir);
+if (typeof unlock === 'string') {
+  console.error(`agent-office: ${unlock}`);
+  process.exit(1);
+}
+process.on('exit', unlock);
+
 let office: Awaited<ReturnType<typeof startServer>>;
 try {
   office = await startServer(cfg);
@@ -54,7 +64,7 @@ if (everywhere) {
 
 const agent = office.resolvedAgent;
 function floorsLine() {
-  const floors = office.floors();
+  const floors = office.floors().filter((f) => !isOperationsFloor(f));
   const where = `new ones are cloned into ${tildify(office.projectsDir())}`;
   if (!floors.length) return `🛗 no floors yet — ride the elevator in the office to add a project (${where})`;
   return `🛗 ${floors.length} floor${floors.length === 1 ? '' : 's'}: ${floors.map((f) => f.def.name).join(', ')} (${where})`;

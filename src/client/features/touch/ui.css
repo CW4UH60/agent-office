@@ -1,0 +1,50 @@
+/* Thumb controls on a big touch screen (see features/touch). Sized for thumbs: nothing under 52px
+   (about 8 mm on an opened folding phone, past the 44pt Apple asks for), kept off the fold and the
+   screen's rounded corners. The stick zone and the pad start 20px in from the sides (EDGE in layout.ts),
+   so the offsets here are from there. */
+.touch { position: absolute; inset: 0; pointer-events: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.touch-stick, .touch-pad { position: absolute; }
+.touch-stick { pointer-events: auto; touch-action: none; }
+/* The view takes every drag and pinch itself: none of them scroll or zoom the page. */
+body.touch-on #scene { touch-action: none; }
+/* Two thumbs are doing what the crosshair's "Click to look around" would ask for. */
+body.touch-on .crosshair .look-hint { display: none !important; }
+
+.touch-base {
+  position: absolute; width: calc(var(--stick) * 2); height: calc(var(--stick) * 2); transform: translate(-50%, -50%);
+  left: calc(var(--stick) + 8px + env(safe-area-inset-left)); top: calc(100% - var(--stick) - 64px - env(safe-area-inset-bottom));
+  border-radius: 50%; border: 3px solid rgba(255, 250, 243, .7); background: rgba(43, 45, 66, .22); opacity: .45; transition: opacity .15s;
+}
+.touch-base.on { opacity: 1; transition: none; }
+.touch-knob {
+  position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 50%;
+  background: var(--paper); border: 3px solid var(--ink); box-shadow: 0 3px 0 rgba(0, 0, 0, .3);
+}
+
+.touch-btn {
+  position: absolute; pointer-events: auto; touch-action: none; width: 56px; height: 56px; padding: 0; border-radius: 50%;
+  border: 3px solid var(--ink); background: rgba(255, 250, 243, .9); color: var(--ink); font-size: 22px; font-weight: 900; line-height: 1;
+  box-shadow: 0 4px 0 var(--ink); -webkit-tap-highlight-color: transparent;
+}
+.touch-btn.down { transform: translateY(3px); box-shadow: 0 1px 0 var(--ink); }
+/* An arc round the corner the right thumb holds: the one used most is nearest and biggest. */
+.touch-btn.tb-use { width: 80px; height: 80px; right: calc(0px + env(safe-area-inset-right)); bottom: calc(20px + env(safe-area-inset-bottom)); background: var(--accent); color: var(--accent-ink); font-size: 20px; }
+.touch-btn.tb-jump { width: 64px; height: 64px; right: calc(98px + env(safe-area-inset-right)); bottom: calc(24px + env(safe-area-inset-bottom)); }
+.touch-btn.tb-chat { right: calc(12px + env(safe-area-inset-right)); bottom: calc(118px + env(safe-area-inset-bottom)); }
+.touch-btn.tb-menu { right: calc(84px + env(safe-area-inset-right)); bottom: calc(100px + env(safe-area-inset-bottom)); }
+.touch-btn.tb-more { right: calc(12px + env(safe-area-inset-right)); bottom: calc(190px + env(safe-area-inset-bottom)); }
+
+.touch-sheet {
+  position: absolute; pointer-events: auto; right: calc(80px + env(safe-area-inset-right)); bottom: calc(170px + env(safe-area-inset-bottom));
+  display: grid; grid-template-columns: repeat(4, 64px); gap: 8px; padding: 10px;
+  background: var(--paper); border: 3px solid var(--ink); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.touch-key {
+  width: 64px; height: 56px; padding: 4px 2px; border: 2px solid var(--ink); border-radius: 12px; background: #fff; color: var(--ink);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; touch-action: none;
+}
+.touch-key b { font-size: 18px; }
+.touch-key span { font-size: 10px; font-weight: 700; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+/* Half-folded on a table: the bottom half is a game pad under the view (a drag on its right half still looks around). */
+.touch[data-posture='tabletop'] .touch-stick, .touch[data-posture='tabletop'] .touch-pad { background: rgba(27, 29, 46, .55); }

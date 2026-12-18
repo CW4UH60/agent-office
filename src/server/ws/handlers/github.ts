@@ -1,7 +1,7 @@
-// The floor's GitHub boards: refreshing them, and merging, commenting on, closing and labeling
-// issues and pull requests, as whoever asks (see withGitHub).
+// The floor's GitHub boards: refreshing them, opening issues, making labels, and merging, commenting
+// on, closing and labeling issues and pull requests, as whoever asks (see withGitHub; on a GitLab floor, Floor.actingAs).
 import type { GitHubClientMsg } from '../../../shared/protocol.js';
-import { GH_COMMENT_MAX, GH_LABEL_MAX } from '../../../shared/protocol.js';
+import { GH_COMMENT_MAX, GH_LABEL_COLOR, GH_LABEL_DESCRIPTION_MAX, GH_LABEL_MAX, GH_TITLE_MAX } from '../../../shared/protocol.js';
 import { num, str } from '../../office/input.js';
 import { here } from './common.js';
 import type { HandlerMap, ViewPieces } from './types.js';
@@ -30,6 +30,7 @@ export const githubHandlers = {
           if (!msg.auto) floor.merged(n, who);
         }),
       (error) => ctx.sendTo(c, { t: 'gh.merged', number: n, error }),
+      floor,
     );
   },
   'gh.comment'(ctx, c, msg) {
@@ -53,6 +54,7 @@ export const githubHandlers = {
           if (r.comment) ctx.toastFloor(floor, `💬 ${who} commented on ${kind === 'pull' ? 'PR' : 'issue'} #${n}`);
         }),
       (error) => ctx.sendTo(c, { t: 'gh.commented', kind, number: n, error }),
+      floor,
     );
   },
   'gh.close'(ctx, c, msg) {
@@ -74,6 +76,7 @@ export const githubHandlers = {
           ctx.toastFloor(floor, `${who} closed issue #${n}${reason === 'not planned' ? ' as not planned' : ''}${dropped ? ' and took it off the queue' : ''}`);
         }),
       (error) => ctx.sendTo(c, { t: 'gh.closed', kind, number: n, error }),
+      floor,
     );
   },
   'gh.labels'(ctx, c, msg) {
@@ -97,6 +100,64 @@ export const githubHandlers = {
           if (r.labels) ctx.toastFloor(floor, `🏷️ ${who} labeled ${kind === 'pull' ? 'PR' : 'issue'} #${n}: ${[...add.map((l) => `+${l}`), ...remove.map((l) => `−${l}`)].join(' ')}`);
         }),
       (error) => ctx.sendTo(c, { t: 'gh.labeled', kind, number: n, error }),
+      floor,
+    );
+  },
+  'gh.newIssue'(ctx, c, msg) {
+    const who = c.peer.name;
+    const floor = here(ctx, c);
+    const id = str(msg.id, 64);
+    if (!floor || !id) return;
+    const title = (typeof msg.title === 'string' ? msg.title : '').trim().replace(/\s+/g, ' ');
+    const body = typeof msg.body === 'string' ? msg.body.trim() : '';
+    const labels = [...new Set((Array.isArray(msg.labels) ? msg.labels : []).map((l) => str(l, GH_LABEL_MAX + 1)).filter((l) => l && l.length <= GH_LABEL_MAX))].slice(0, 100);
+    // Refused rather than cut short, as a comment is.
+    const invalid = !title ? 'Give the issue a title' : title.length > GH_TITLE_MAX ? `A title can be up to ${GH_TITLE_MAX} characters` : body.length > GH_COMMENT_MAX ? `A description can be up to ${GH_COMMENT_MAX} characters` : '';
+    if (invalid) {
+      ctx.sendTo(c, { t: 'gh.issueCreated', id, error: invalid });
+      return;
+    }
+    ctx.withGitHub(
+      c,
+      (as) =>
+        void floor.github.newIssue(title, body, labels, as).then((r) => {
+          ctx.sendTo(c, { t: 'gh.issueCreated', id, ...r });
+          if (r.number) ctx.toastFloor(floor, `📌 ${who} opened issue #${r.number}: ${title.length > 80 ? `${title.slice(0, 79)}…` : title}`);
+        }),
+      (error) => ctx.sendTo(c, { t: 'gh.issueCreated', id, error }),
+      floor,
+    );
+  },
+  'gh.newLabel'(ctx, c, msg) {
+    const who = c.peer.name;
+    const floor = here(ctx, c);
+    const id = str(msg.id, 64);
+    if (!floor || !id) return;
+    const name = (typeof msg.name === 'string' ? msg.name : '').trim().replace(/\s+/g, ' ');
+    const color = typeof msg.color === 'string' ? msg.color.trim() : '';
+    const description = (typeof msg.description === 'string' ? msg.description : '').trim().replace(/\s+/g, ' ');
+    const invalid = !name
+      ? 'Give the label a name'
+      : name.length > GH_LABEL_MAX
+        ? `A label's name can be up to ${GH_LABEL_MAX} characters`
+        : !GH_LABEL_COLOR.test(color)
+          ? 'Pick a color for the label (six hex digits, like #d73a4a)'
+          : description.length > GH_LABEL_DESCRIPTION_MAX
+            ? `A label's description can be up to ${GH_LABEL_DESCRIPTION_MAX} characters`
+            : '';
+    if (invalid) {
+      ctx.sendTo(c, { t: 'gh.labelCreated', id, error: invalid });
+      return;
+    }
+    ctx.withGitHub(
+      c,
+      (as) =>
+        void floor.github.newLabel(name, color, description, as).then((r) => {
+          ctx.sendTo(c, { t: 'gh.labelCreated', id, ...r });
+          if (r.label) ctx.toastFloor(floor, `🏷️ ${who} made the label ${r.label.name}`);
+        }),
+      (error) => ctx.sendTo(c, { t: 'gh.labelCreated', id, error }),
+      floor,
     );
   },
 } satisfies HandlerMap<GitHubClientMsg>;

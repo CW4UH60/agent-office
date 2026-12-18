@@ -121,3 +121,48 @@ test('pull request listing works when older gh versions reject optional fields',
   assert.equal(pulls?.items[0].checks, 'none');
   assert.ok(calls.some((fields) => !fields.includes('url') && !fields.includes('updatedAt')));
 });
+
+test('a new issue and a new label are made through gh, as plain strings', async () => {
+  const calls: string[][] = [];
+  let listed = 0;
+  const runner = async (args: string[]) => {
+    calls.push(args);
+    if (args[0] === 'issue' && args[1] === 'list') {
+      listed++;
+      return args[args.indexOf('--state') + 1] === 'open' && listed > 2 ? JSON.stringify([{ number: 41, title: 'Dark mode', state: 'OPEN', labels: [] }]) : '[]';
+    }
+    if (args.includes('repos/{owner}/{repo}/labels?per_page=100')) return '{"name":"bug","color":"d73a4a","description":""}\n';
+    if (args.includes('repos/{owner}/{repo}/issues')) return '{"number":41,"url":"https://github.com/acme/app/issues/41"}';
+    if (args.includes('repos/{owner}/{repo}/labels')) return '{"name":"design","color":"1d76db","description":"Needs a designer"}';
+    throw new Error(`unexpected gh ${args.join(' ')}`);
+  };
+  let issues: GhState<GhIssue> | undefined;
+  const github = new GitHub('/repo', (s) => (issues = s), () => {}, runner);
+
+  assert.deepEqual(await github.newIssue('Dark mode', '@notes.md {owner}', ['bug', 'design']), { number: 41, url: 'https://github.com/acme/app/issues/41' });
+  const made = calls.find((a) => a.includes('repos/{owner}/{repo}/issues'))!;
+  assert.deepEqual(made.slice(0, 4), ['api', '--method', 'POST', 'repos/{owner}/{repo}/issues']);
+  // -f, never -F: a description that starts with @ is not a file to read.
+  assert.deepEqual(made.slice(4, 12), ['-f', 'title=Dark mode', '-f', 'body=@notes.md {owner}', '-f', 'labels[]=bug', '-f', 'labels[]=design']);
+  // The first look was asked before it was there, so the board looks again and has it.
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(issues?.items.map((i) => i.number), [41]);
+
+  assert.deepEqual(await github.newLabel('Bug', '#d73a4a', ''), { error: "There's already a label named “Bug”" });
+  assert.deepEqual(await github.newLabel('design', '#1D76DB', 'Needs a designer'), { label: { name: 'design', color: '#1d76db', description: 'Needs a designer' } });
+  assert.deepEqual(calls.findLast((a) => a.includes('repos/{owner}/{repo}/labels'))!.slice(4, 10), ['-f', 'name=design', '-f', 'color=1d76db', '-f', 'description=Needs a designer']);
+  // The picker's list is asked for again, now that there's one more.
+  const lists = () => calls.filter((a) => a.includes('repos/{owner}/{repo}/labels?per_page=100')).length;
+  const before = lists();
+  await github.repoLabels();
+  assert.equal(lists(), before + 1);
+});
+
+test("GitHub's answer to a label name that's taken says so", async () => {
+  const runner = async (args: string[]) => {
+    if (args.includes('repos/{owner}/{repo}/labels?per_page=100')) return '';
+    throw new Error('gh: Validation Failed (HTTP 422)');
+  };
+  const github = new GitHub('/repo', () => {}, () => {}, runner);
+  assert.match((await github.newLabel('bug', 'd73a4a', '')).error ?? '', /already a label named “bug”/);
+});

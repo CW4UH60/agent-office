@@ -102,7 +102,8 @@ quiet() {
   log=$(mktemp)
   if ! "$@" >"$log" 2>&1; then
     tail -n 40 "$log" >&2
-    echo "provision: failed: $*" >&2
+    # A command can carry a token in a URL (APP_REPO): never print it.
+    echo "provision: failed: $(printf '%s' "$*" | sed -E 's#//[^/@[:space:]]+@#//#g')" >&2
     exit 1
   fi
   rm -f "$log"
@@ -145,7 +146,7 @@ if ! node_major=$(as_user node -p 'process.versions.node.split(".")[0]' 2>/dev/n
   step "Installing Node.js 22"
   quiet "${APT[@]}" update
   quiet "${APT[@]}" install ca-certificates curl
-  quiet bash -c 'curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -'
+  quiet bash -o pipefail -c 'curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -'
   quiet "${APT[@]}" install nodejs
 fi
 
@@ -176,7 +177,7 @@ TS_HOST=""
 if [[ -n "$TAILSCALE" ]]; then
   if ! command -v tailscale >/dev/null 2>&1; then
     step "Installing Tailscale"
-    quiet sh -c 'curl -fsSL https://tailscale.com/install.sh | sh'
+    quiet bash -o pipefail -c 'curl -fsSL https://tailscale.com/install.sh | sh'
   fi
   sudo systemctl enable --now tailscaled >/dev/null 2>&1 || true
   if [[ "$(ts_status BackendState)" != Running ]]; then
@@ -255,9 +256,17 @@ fi
 
 if [[ ! -x "$RUN_HOME/.local/bin/claude" ]]; then
   step "Installing Claude Code"
-  quiet as_user bash -c 'curl -fsSL https://claude.ai/install.sh | bash'
+  quiet as_user bash -o pipefail -c 'curl -fsSL https://claude.ai/install.sh | bash'
 fi
 echo "    claude $(as_user claude --version 2>/dev/null | head -1)"
+
+# The other agent CLIs (Codex, OpenCode, Pi...) come from `npm install -g`, and so do their own
+# updates. Node from apt puts npm's global folder under root-owned /usr, where the run user can't
+# write, so point that user's npm at ~/.local (already first on the service's PATH). A prefix
+# they can already write to (nvm, or one they chose) is left alone.
+if ! as_user test -w "$(as_user npm config get prefix 2>/dev/null)/lib"; then
+  as_user npm config set prefix "$RUN_HOME/.local" --location=user
+fi
 
 # The claim link shows the generated password once. Run again, this keeps the link it printed.
 if [[ -z "${CLAIM_TOKEN:-}" ]]; then
@@ -283,11 +292,17 @@ if [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" && -z "${ANTHROPIC_API_KEY:-}" ]]; then
   export CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY
 fi
 
+# The key the office encrypts what's kept in ☰ → Secrets with (see docs/secrets.md). Made once and kept
+# from then on: with a new one, nothing stored there could be read again.
+SECRETS_KEY=$(sudo sed -n 's/^AGENT_OFFICE_SECRETS_KEY="\(.*\)"$/\1/p' /etc/agent-office/env 2>/dev/null || true)
+[[ "$SECRETS_KEY" =~ ^[0-9a-f]{64}$ ]] || SECRETS_KEY=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+
 step "Writing secrets to /etc/agent-office/env"
 sudo install -d -m 755 /etc/agent-office
 env_file=$(mktemp)
 {
   printf 'AGENT_OFFICE_CLAIM_TOKEN="%s"\n' "$CLAIM_TOKEN"
+  printf 'AGENT_OFFICE_SECRETS_KEY="%s"\n' "$SECRETS_KEY"
   # The address teammates SSH to, so the office can show them the tunnel command.
   [[ -n "${PUBLIC_HOST:-}" ]] && printf 'AGENT_OFFICE_PUBLIC_HOST="%s"\n' "$PUBLIC_HOST"
   # Its name on the tailnet, so it can show everyone the link, and serve workers' servers there.
@@ -320,9 +335,12 @@ fi
 [[ -n "${GIT_EMAIL:-}" ]] && as_user git config --global user.email "$GIT_EMAIL"
 as_user git config --global init.defaultBranch main
 
-step "Installing agent-office ($APP_REF) from $APP_REPO"
+# APP_REPO may carry a token (https://user:token@host/…): never print it.
+step "Installing agent-office ($APP_REF) from $(printf '%s' "$APP_REPO" | sed -E 's#//[^/@]+@#//#')"
 sudo install -d -o "$RUN_USER" -g "$RUN_GROUP" /opt/agent-office
 if [[ -d /opt/agent-office/.git ]]; then
+  # The checkout keeps the address it was cloned from: a new APP_REPO (a rotated token) has to reach it.
+  as_user git -C /opt/agent-office remote set-url origin "$APP_REPO"
   quiet as_user git -C /opt/agent-office fetch --depth 1 origin "$APP_REF"
   quiet as_user git -C /opt/agent-office reset --hard FETCH_HEAD
 else
@@ -468,6 +486,8 @@ sudo install -d -m 755 /etc/ssh/sshd_config.d
 sudo install -m 644 "$sshd_conf" /etc/ssh/sshd_config.d/agent-office.conf
 rm -f "$sshd_conf"
 if [[ -x /usr/sbin/sshd ]]; then
+  # Socket-activated ssh (Ubuntu 24.04) makes this only while sshd runs; sshd -t needs it.
+  sudo install -d -m 755 /run/sshd
   sudo /usr/sbin/sshd -t
   sudo systemctl reload ssh 2>/dev/null || sudo systemctl restart ssh 2>/dev/null || true
 fi
@@ -477,7 +497,7 @@ if [[ -n "$DOMAIN" ]]; then
   step "Serving it on https://$DOMAIN (Caddy fetches the certificate)"
   if ! command -v caddy >/dev/null 2>&1; then
     quiet "${APT[@]}" install gnupg
-    quiet sh -c 'curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/gpg.key | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg'
+    quiet bash -o pipefail -c 'curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/gpg.key | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg'
     sudo chmod go+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg
     curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt | sudo tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null
     quiet "${APT[@]}" update
@@ -507,6 +527,18 @@ if [[ -n "$DOMAIN" ]]; then
 fi
 # Tailscale Serve is a proxy like Caddy: it says the visitor came over https, and from where.
 [[ -z "$TS_HOST" ]] || PROXY_ARGS=" --trust-proxy"
+# purser.cloud: a Cloudflare tunnel on this machine (deploy/purser/) is the same kind of proxy.
+[[ -f /etc/agent-office/trust-proxy ]] && PROXY_ARGS=" --trust-proxy"
+# purser.cloud: the GitLab runner may hand the office a task (deploy/purser/agent-office-dispatch),
+# the same way it may run agent-office-deploy: exactly that one root wrapper, via sudo.
+dispatch_src="$(dirname "${BASH_SOURCE[0]}")/purser/agent-office-dispatch"
+if [[ -f /etc/agent-office/trust-proxy && -f "$dispatch_src" ]]; then
+  sudo install -m 755 -o root -g root "$dispatch_src" /usr/local/sbin/agent-office-dispatch
+  echo 'gitlab-runner ALL=(root) NOPASSWD: /usr/local/sbin/agent-office-dispatch' |
+    sudo tee /etc/sudoers.d/agent-office-dispatch >/dev/null
+  sudo chmod 440 /etc/sudoers.d/agent-office-dispatch
+  sudo visudo -cqf /etc/sudoers.d/agent-office-dispatch || sudo rm -f /etc/sudoers.d/agent-office-dispatch
+fi
 
 step "Installing the agent-office service (restarts itself if it ever crashes)"
 unit=$(mktemp)
@@ -523,6 +555,8 @@ User=$RUN_USER
 Group=$RUN_GROUP
 WorkingDirectory=$RUN_DIR
 EnvironmentFile=/etc/agent-office/env
+# Cloudflare Access sign-in (AGENT_OFFICE_ACCESS_*), where it is set up: see docs/access.md.
+EnvironmentFile=-/etc/agent-office/access.env
 Environment=HOME=$RUN_HOME
 Environment=AGENT_OFFICE_HOME=$OFFICE_HOME
 Environment=SHELL=/bin/bash

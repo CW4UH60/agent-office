@@ -207,7 +207,7 @@ export class Sendoffs {
       case 'pack': {
         // What it says next, if the script has it say something, or a farewell of its own.
         const next = s.steps[s.i + 1];
-        s.model.leave(next?.do === 'say' && next.who !== 'escort' ? '📦' : pick(FAREWELLS));
+        s.model.leave(next?.do === 'say' && next.who !== 'escort' ? '📦' : pick(FAREWELLS), true);
         if (s.laptop) s.laptop.closing = true;
         return;
       }

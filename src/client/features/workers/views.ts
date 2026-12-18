@@ -18,6 +18,7 @@ import { noOutline } from '../../core/outline';
 import type { Parts } from '../../core/parts';
 import { waitingInOrder } from '../../nextup';
 import { waitingOnSomeone } from '../../notify';
+import { awayOf } from '../../shared/away';
 import { renderTitle } from '../../shared/title';
 import { store } from '../../state';
 import { $ } from '../../ui/dom';
@@ -25,12 +26,16 @@ import { openExpand } from '../../ui/floorplan';
 import { renderWorkers } from '../../ui/workers-panel';
 import { renderLimits } from '../../ui/limits';
 import { modelBadge, providerLabel } from '../../ui/provider';
+import { spotsNow } from '../../ui/ranks';
 import { renderUsage } from '../../ui/usage';
 import { Worker } from '../../world/character';
+import type { TaskCard } from '../../world/character/worker-badges';
+import { supervisorCard } from '../ranks';
 import { Drifters } from './adrift';
 import { Jail } from './jail';
 import { Laptop } from './laptop';
 import { Arrivals, Departures } from './leaving';
+import { pausedCard } from './paused';
 import { Sendoffs } from './sendhome';
 
 // The kinds of thing you can use that this defines (see InteractKinds in world/types.ts).
@@ -115,6 +120,7 @@ export function installWorkerViews(ctx: Ctx, core: CoreState, parts: WorkerViews
   function syncWorkers() {
     const world = ctx.world();
     const court = parts.worlds.court();
+    const spots = spotsNow();
     for (const w of store.workers.values()) {
       let v = workerViews.get(w.id);
       const desk = world.desks.get(w.deskId);
@@ -163,11 +169,13 @@ export function installWorkerViews(ctx: Ctx, core: CoreState, parts: WorkerViews
       v.model.setAction(w.action);
       v.model.setPr(workerPr(w, store.pulls.items, store.queue.tasks));
       v.model.setLost(!!w.lost);
+      v.model.setAway(awayOf(w, store.outOfTokens));
       const engineBadge = w.kind === 'agent' ? modelBadge(w.provider, w.model, w.effort, w.usage?.model) : undefined;
-      v.model.setTask(meetingCard(w) ?? (w.task && w.kind === 'agent' ? { ...w.task, name: `${providerLabel(w.provider, store.project)}${engineBadge ? ` · ${engineBadge}` : ''} · ${w.task.name}` } : w.task));
+      // A boss whose people are still at it says so on its card (see features/ranks), as does one watching or waiting on something.
+      v.model.setTask(meetingCard(w) ?? supervisorCard(w, pausedCard(w, w.task && w.kind === 'agent' ? { ...w.task, name: `${providerLabel(w.provider, store.project)}${engineBadge ? ` · ${engineBadge}` : ''} · ${w.task.name}` } : w.task), spots.get(w.id)));
       const deskDef = plan().byId.get(w.deskId);
       // Keys clack while it types, not while it reads, watches its tests or browses.
-      if (deskDef) sound.setTyping(w.id, deskDef.x, deskDef.z, w.status === 'working' && (!w.action || w.action === 'edit'));
+      if (deskDef) sound.setTyping(w.id, deskDef.x, deskDef.z, w.status === 'working' && !store.outOfTokens[w.id] && (!w.action || w.action === 'edit'));
       const again = w.kind === 'shell' ? 'restart' : 'resume';
       v.laptop.setPlaceholder(w.lost ? `🌿 ${w.name}'s worktree was deleted — press E to fix it` : w.status === 'offline' ? `💤 ${w.name} is asleep — press R to ${again}` : w.status === 'exited' ? `${w.name} exited` : 'booting…');
     }
@@ -257,7 +265,7 @@ export function installWorkerViews(ctx: Ctx, core: CoreState, parts: WorkerViews
    * The card over a worker at the meeting table: its role, the round, and whether it has the floor
    * (working on its part) or is listening while the others work on theirs.
    */
-  function meetingCard(w: WorkerInfo): WorkerTask | undefined {
+  function meetingCard(w: WorkerInfo): TaskCard | undefined {
     const m = store.meeting.current;
     if (!w.meeting || !m || m.id !== w.meeting) return undefined;
     const i = m.seats.findIndex((s) => s.workerId === w.id);
@@ -266,8 +274,9 @@ export function installWorkerViews(ctx: Ctx, core: CoreState, parts: WorkerViews
     const p = MEETING_PATTERNS[m.pattern];
     if (m.status !== 'running') return { name: `${role} · ${p.icon} ${p.label}`, summary: m.status === 'done' ? `✅ The meeting wrote ${m.output}` : `⛔ Stopped: ${m.reason ?? 'stopped'}` };
     const t = m.turns.find((x) => x.seat === i);
-    if (!t || t.state === 'done') return { name: `👂 ${role} · round ${m.round} of ${m.rounds}`, summary: t ? 'Part written: listening' : 'Listening' };
-    return { name: `💬 ${role} · round ${m.round} of ${m.rounds}`, summary: t.state === 'working' ? t.doing : `${t.doing} (up next)` };
+    // While the meeting's on, its card stays up between its turns.
+    if (!t || t.state === 'done') return { name: `👂 ${role} · round ${m.round} of ${m.rounds}`, summary: t ? 'Part written: listening' : 'Listening', pinned: true };
+    return { name: `💬 ${role} · round ${m.round} of ${m.rounds}`, summary: t.state === 'working' ? t.doing : `${t.doing} (up next)`, pinned: true };
   }
 
   /**
@@ -301,7 +310,12 @@ export function installWorkerViews(ctx: Ctx, core: CoreState, parts: WorkerViews
       }
       // A jumping worker holds still while you're near enough to read its card, and jumps again once you walk away.
       const d = v.model.root.getWorldPosition(workerPos).distanceTo(player.pos);
-      v.model.held = d < (v.model.held ? HOLD_LEAVE : HOLD_NEAR);
+      const near = d < (v.model.held ? HOLD_LEAVE : HOLD_NEAR);
+      if (near !== v.model.held) {
+        v.model.held = near;
+        // One at rest with its card put away takes it out while you're there, and puts it away again after.
+        v.model.drawBubble();
+      }
       v.model.update(dt, t);
       // A board agent's kiosk has no laptop to paint (see buildKiosk).
       if (!desk.station) v.laptop.update(dt, store.screens.get(id), Math.hypot(desk.x - camPos.x, desk.z - camPos.z));
@@ -370,6 +384,10 @@ export function installWorkerViews(ctx: Ctx, core: CoreState, parts: WorkerViews
   store.on('pulls', paintPrs);
   store.on('queue', paintPrs);
   store.on('workers', renderUsage);
+  // The panel says whose each worker is (🏢 the office's, 👤 an account's), which changes apart from the workers.
+  const panel = () => renderWorkers((id) => parts.waiting.openWorkerTerminal(id));
+  store.on('workerAccess', panel);
+  store.on('me', panel);
 
   /**
    * Dresses the building up for the holiday it's set to (⚙️ Settings), or takes it all down: the sky and

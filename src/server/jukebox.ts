@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
 import path from 'node:path';
 import { JUKEBOX_TUNES, STREAM, checkStreamUrl, trackTitle, tuneById, type JukeboxState } from '../shared/jukebox.js';
 
@@ -88,7 +89,7 @@ export class Jukebox {
 
   private save() {
     try {
-      writeFileSync(this.file, JSON.stringify(this.s, null, 2), { mode: 0o600 });
+      writeFileAtomic(this.file, JSON.stringify(this.s, null, 2));
     } catch {
       // disk issues shouldn't take the office down
     }

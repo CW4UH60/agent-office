@@ -26,6 +26,7 @@ export function buildBoards(kit: Kit, plan: MapPlan): Record<BoardKey, THREE.Mes
     label.scale.multiplyScalar(1.15);
     label.position.set(0, bd.height / 2 + 0.55, 0.06);
     g.add(label);
+    face.userData.label = label;
     const it: Interactable = { kind: k, x: bd.x + nx * 1.6, z: bd.z + nz * 1.6, radius: 2.4 };
     kit.interactables.push(it);
     g.userData.interact = it;

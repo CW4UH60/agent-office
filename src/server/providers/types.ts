@@ -3,7 +3,7 @@
 // models, efforts, spend) is the shared table in shared/providers.ts.
 import type { AgentProvider } from '../../shared/providers.js';
 import type { StationKind } from '../../shared/layout.js';
-import type { WorkerHandle } from '../workers/types.js';
+import type { AgentSignIn, WorkerHandle } from '../workers/types.js';
 
 /** What a provider is set up with on one floor (see ProviderAdapter.prepare). */
 export interface ProviderFloor {
@@ -29,6 +29,8 @@ export interface LaunchInput<S, P> {
   resumeSessionId?: string;
   /** The board it stands by, for a board agent. */
   station?: StationKind;
+  /** It has workers under it (it hired them): a supervisor, which runs with an advisor where its CLI has one (see workers/advisor.ts). */
+  supervisor?: boolean;
   /** The folder it runs in: its worktree, its workspace, or the project itself. */
   cwd: string;
   /** What prepare set up on this floor. */
@@ -51,6 +53,18 @@ export interface ProviderHook<S> {
   strictJson: boolean;
   /** One event from one of its workers (running, with the right token). Says whether it was taken. */
   handle(h: WorkerHandle<S>, event: string, payload: unknown): boolean;
+}
+
+/** A provider's permission prompts as they show on its screen. */
+export interface ScreenPrompt<S = any> {
+  /** A prompt is open: `rows` are the last ones on the screen with something on them, top to bottom. */
+  open(rows: string[]): boolean;
+  /** It's back at its own input box and working, with nothing open over that: text that only reads so doesn't count. */
+  busy(rows: string[]): boolean;
+  /** The prompt was answered: lets go of what waited on it. Says whether something else it asked is still open. */
+  answered?(state: S): boolean;
+  /** Another prompt, asked for before that answer, showed after it. */
+  reopened?(state: S): void;
 }
 
 export interface ProviderUsage<S> {
@@ -85,7 +99,7 @@ export interface ProviderAdapter<S = undefined, P = undefined> {
   /** How it runs: in a terminal (the default), or over ACP with the office drawing its terminal (see dsh.ts). */
   transport?: 'pty' | 'acp';
   /** The sign-in a worker hired by an account needs on that account (see RunAs). */
-  signIn?: 'claude';
+  signIn?: AgentSignIn;
   /**
    * It says itself when it's up (a SessionStart hook): until then it's 'starting', and still silent
    * 12s in, its desk shows this and needs a human. Without it, it's idle as soon as it runs.
@@ -107,6 +121,13 @@ export interface ProviderAdapter<S = undefined, P = undefined> {
      * in), or undefined when it can. `early`: it hasn't started, or was already found blocked.
      */
     blocked?(text: string, early: boolean): string | undefined;
+    /**
+     * Its screen (`rows`, top to bottom) shows its turn ended because it has nothing left to run on,
+     * which no hook reports: the row that says so, and what its desk says of it.
+     */
+    spent?(rows: string[]): { row: number; says: string } | undefined;
+    /** How its permission prompts look, to see one answered (see workers/answered.ts): its hooks only say when the call is over. */
+    prompt?: ScreenPrompt<S>;
   };
   usage?: ProviderUsage<S>;
   /** The office names its workers' tasks (see TaskNamer); the others keep the task their first prompt gives. */

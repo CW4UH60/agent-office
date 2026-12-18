@@ -4,7 +4,8 @@
  * at a desk; and what the hint bar says at a desk or a board agent's kiosk. Also what the boards'
  * buttons do with a worker.
  */
-import { STATION_AGENT, deskSeat, type DeskDef } from '../../../shared/layout';
+import { deskSeat, type DeskDef } from '../../../shared/layout';
+import { forgeText } from '../../ui/forge';
 import { canLabel } from '../../../shared/floorplan';
 import { officeFull, pressureNote } from '../../../shared/machine';
 import type { AgentEffort, AgentProvider, WorkerInfo } from '../../../shared/protocol';
@@ -14,15 +15,17 @@ import type { CoreState } from '../../core/ctx';
 import { seatBuilt } from '../../core/floors';
 import { aside, key } from '../../core/hint';
 import type { Parts } from '../../core/parts';
-import { STATION_INFO } from '../../core/stations';
+import { stationInfo, stationName } from '../../core/stations';
 import { askNotifyPermission, notifyPermission } from '../../notify';
 import { repoChoices } from '../../shared/hiring';
 import { store } from '../../state';
 import { openAsk } from '../../ui/ask';
+import { pausedOf } from '../../shared/paused';
 import { STATUS_LABEL, clip, closeAllModals, h, toast } from '../../ui/dom';
 import { openDeskLabel } from '../../ui/floorplan';
 import type { MeetingPreset } from '../../ui/meeting';
 import { confirmDialog, lostWorktreeDialog, openPrompt, routeWorktreeMessage, sendHomeDialog } from '../../ui/prompt';
+import type { RoleChoice } from '../../../shared/roles';
 import { providerLabel, resolvedProvider } from '../../ui/provider';
 import { openPull } from '../../ui/pull';
 import { openRepoPulls, workerRepos } from '../../ui/repos';
@@ -77,8 +80,8 @@ export function installWorkerActions(ctx: Ctx, core: CoreState, parts: WorkerAct
     return true;
   }
 
-  function hire(deskId: string, prompt?: string, worktree = false, provider?: AgentProvider, model?: string, effort?: AgentEffort, issue?: number, repos?: string[], via?: 'herald') {
-    net.send({ t: 'worker.spawn', deskId, prompt, worktree, provider, model, effort, issue, repos: repos?.length ? repos : undefined, via });
+  function hire(deskId: string, prompt?: string, worktree = false, provider?: AgentProvider, model?: string, effort?: AgentEffort, issue?: number, repos?: string[], via?: 'herald', role?: RoleChoice) {
+    net.send({ t: 'worker.spawn', deskId, prompt, worktree, provider, model, effort, role, issue, repos: repos?.length ? repos : undefined, via });
     // The moment notifications start to matter: ask once (it has to come from a key press or click).
     if (settings.notify && notifyPermission() === 'default' && !askedToNotify) {
       askedToNotify = true;
@@ -104,7 +107,7 @@ export function installWorkerActions(ctx: Ctx, core: CoreState, parts: WorkerAct
         providerOption: true,
         worktreeOption: !!store.project?.branch,
         repoOptions: repoChoices(),
-        onSubmit: (text, o) => hire(deskId, text, o.worktree, o.provider, o.model, o.effort, undefined, o.repos),
+        onSubmit: (text, o) => hire(deskId, text, o.worktree, o.provider, o.model, o.effort, undefined, o.repos, undefined, o.role),
       });
     } else if (w.lost) {
       fixLostWorktree(w);
@@ -140,7 +143,7 @@ export function installWorkerActions(ctx: Ctx, core: CoreState, parts: WorkerAct
       providerOption: true,
       worktreeOption: !!store.project?.branch,
       repoOptions: repoChoices(),
-      onSubmit: (text, o) => hire(deskId, text || undefined, o.worktree, o.provider, o.model, o.effort, undefined, o.repos),
+      onSubmit: (text, o) => hire(deskId, text || undefined, o.worktree, o.provider, o.model, o.effort, undefined, o.repos, undefined, o.role),
     });
   }
 
@@ -148,7 +151,7 @@ export function installWorkerActions(ctx: Ctx, core: CoreState, parts: WorkerAct
   function killWorker(id: string) {
     const w = store.workers.get(id);
     if (!w) return;
-    const where = plan().byId.get(w.deskId)?.label ?? 'the desk';
+    const where = forgeText(plan().byId.get(w.deskId)?.label ?? 'the desk');
     const session = w.kind === 'shell' ? 'shared shell' : `${providerLabel(w.provider, store.project)} session`;
     if (w.meeting) {
       // The meeting's worktree is the whole table's: it's tidied away once they've all gone.
@@ -181,8 +184,8 @@ export function installWorkerActions(ctx: Ctx, core: CoreState, parts: WorkerAct
     const kind = plan().byId.get(deskId)?.station;
     if (!kind) return;
     const w = store.workerAtDesk(deskId);
-    const name = STATION_AGENT[kind].name;
-    const info = STATION_INFO[kind];
+    const name = stationName(kind);
+    const info = stationInfo(kind);
     // A prompt typed into a question it's asking would answer it.
     if (w?.status === 'needs_input') {
       toast(`The ${name} is waiting on an answer — here's its terminal`, 'warn');
@@ -381,20 +384,21 @@ export function installWorkerActions(ctx: Ctx, core: CoreState, parts: WorkerAct
         ],
       };
     }
-    const doing = w.activity ? clip(w.activity, 48) : '';
+    const paused = pausedOf(w);
+    const doing = clip(paused?.line ?? w.activity ?? '', 48);
     const workerProvider = w.kind === 'agent' ? resolvedProvider(w.provider, store.project) : undefined;
     const spent = w.kind === 'agent' && w.usage ? usageLabel(w.usage, workerProvider) : '';
     const shell = w.kind === 'shell';
     return {
       k: w.status + w.id + (w.pr?.number ?? '') + (w.repos?.map((r) => r.pr?.number ?? '-').join() ?? '') + (w.prOpening ? '!' : '') + doing + spent + (sign ?? ''),
       parts: [
-        h('span.title', {}, `${sign ? `🪧 ${sign} · ` : ''}${w.name} · ${STATUS_LABEL[w.status]}`),
+        h('span.title', {}, `${sign ? `🪧 ${sign} · ` : ''}${w.name} · ${paused?.words ?? STATUS_LABEL[w.status]}`),
         doing ? aside(doing) : '',
         spent ? h('span.cost', { title: usageTitle(w.usage!, workerProvider) }, spent) : '',
         key('E', 'Open terminal'),
         key('C', 'Changes'),
         isAsleep(w.status) ? key('R', shell ? 'Restart' : 'Resume') : key('P', shell ? 'Run command' : 'Prompt'),
-        w.repos?.length ? reposKey(w) : w.pr ? key('O', `PR #${w.pr.number}`) : w.prOpening ? aside('⏳ Opening PR…') : prReady(w) ? key('O', 'Open PR') : '',
+        w.repos?.length ? reposKey(w) : w.pr ? key('O', forgeText(`PR #${w.pr.number}`)) : w.prOpening ? aside(forgeText('⏳ Opening PR…')) : prReady(w) ? key('O', forgeText('Open PR')) : '',
         key('X', 'Send home'),
         labelKey,
       ],
@@ -414,26 +418,27 @@ export function installWorkerActions(ctx: Ctx, core: CoreState, parts: WorkerAct
     const kind = plan().byId.get(deskId)?.station;
     if (!kind) return { k: '', parts: [] };
     const w = store.workerAtDesk(deskId);
-    const info = STATION_INFO[kind];
+    const info = stationInfo(kind);
     if (!w) {
       const m = store.machine;
       const full = officeFull(m);
       return {
-        k: `${full}|${m.workers}|${m.limit}`,
+        k: `${stationName(kind)}|${full}|${m.workers}|${m.limit}`,
         parts: [
-          h('span.title', {}, `${info.icon} ${STATION_AGENT[kind].name}`),
+          h('span.title', {}, `${info.icon} ${stationName(kind)}`),
           aside(info.offer.replace(/^Ask me /, '')),
           full ? h('span.cost', {}, `🚫 Office full · ${m.workers} of ${m.limit} workers`) : key('E', 'Prompt'),
         ],
       };
     }
-    const doing = w.activity ? clip(w.activity, 48) : '';
+    const paused = pausedOf(w);
+    const doing = clip(paused?.line ?? w.activity ?? '', 48);
     const provider = resolvedProvider(w.provider, store.project);
     const spent = w.usage ? usageLabel(w.usage, provider) : '';
     return {
       k: w.status + w.id + doing + spent,
       parts: [
-        h('span.title', {}, `${info.icon} ${w.name} · ${STATUS_LABEL[w.status]}`),
+        h('span.title', {}, `${info.icon} ${w.name} · ${paused?.words ?? STATUS_LABEL[w.status]}`),
         doing ? aside(doing) : '',
         spent ? h('span.cost', { title: usageTitle(w.usage!, provider) }, spent) : '',
         key('E', isAsleep(w.status) ? 'Wake with a prompt' : 'Prompt'),
@@ -485,13 +490,13 @@ export function installWorkerActions(ctx: Ctx, core: CoreState, parts: WorkerAct
       title,
       ...text,
       newDesk: desk ? plan().byId.get(desk)!.label : undefined,
-      workers: awake.map((w) => ({ id: w.id, name: w.name, color: w.color, status: w.status })),
+      workers: awake.map((w) => ({ id: w.id, name: w.name, color: w.color, status: w.status, role: w.role })),
       worktreeOption: !!store.project?.branch,
       providerOption: true,
       repoOptions: repoChoices(),
-      onSubmit: (prompt, to, worktree, provider, model, effort, repos) => {
+      onSubmit: (prompt, to, worktree, provider, model, effort, repos, role) => {
         if (to) net.send({ t: 'worker.prompt', workerId: to, prompt, issue });
-        else if (desk) hire(desk, prompt, worktree, provider, model, effort, issue, repos);
+        else if (desk) hire(desk, prompt, worktree, provider, model, effort, issue, repos, undefined, role);
       },
     });
   }

@@ -14,6 +14,11 @@
       </div>
       <h1>Agent Office</h1>
       <p class="sub" id="sub">Knock knock. What's the password?</p>
+      <section id="cloudflare" hidden>
+        <a class="go" id="cf-go" href="/">Come on in</a>
+        <p class="alt"><a id="cf-out" href="/cdn-cgi/access/logout">Use a different account</a></p>
+        <p class="alt"><button type="button" class="link" id="use-password">Sign in with an office password</button></p>
+      </section>
       <form id="form">
         <label id="name-row" hidden>Your name<input id="name" type="text" maxlength="24" autocomplete="username" spellcheck="false" /></label>
         <label>Password<input id="password" type="password" autocomplete="current-password" autofocus required /></label>

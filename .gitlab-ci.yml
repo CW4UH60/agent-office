@@ -1,0 +1,145 @@
+# gitlab.purser.cloud/agent-office/agent-office
+# Two runners:
+#   - `agent-office-verify`: a Docker runner in its own container (LXC 104, not the office VM), with
+#     no sudo and no way into the office. It runs `verify`, the only job that runs any branch's code.
+#   - `agent-office`: the shell runner on the agent-office VM, registered by
+#     deploy/purser/bootstrap-vm.sh. It may run the deploy and dispatch wrappers as root, so it's
+#     set to Protected in GitLab and only takes jobs from `main`: deploy, dispatch, visit and sync.
+# Upstream's GitHub workflow (.github/) is left as is and ignored here.
+#
+#   verify   – every branch and MR, on agent-office-verify: typecheck + the full test suite (≈2 min)
+#   deploy   – main only, started by hand: runs /usr/local/sbin/agent-office-deploy, which
+#              re-provisions the VM from main and restarts the office
+#   dispatch – a pipeline run on main (web or API) with DISPATCH_PROMPT set, and nothing else in it:
+#              puts a new worker to work in the office with that task, where you can watch it
+#              (deploy/purser/README.md, "Sending the office a task")
+#   visit    – a pipeline run on main with VISIT_ACTION set: an agent working somewhere else checks
+#              in for a desk, reports how it's doing, or checks out (docs/visitors.md)
+#   sync     – scheduled: fetches GitHub upstream into branch `upstream-main` for review in an MR.
+#              Upstream warns of frequent breaking changes, so nothing reaches main unreviewed.
+
+stages: [verify, deploy, dispatch, sync]
+
+default:
+  tags: [agent-office]
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS && $DISPATCH_PROMPT == null && $VISIT_ACTION == null
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+verify:
+  stage: verify
+  # Never the office VM's runner: this is where a branch's code (and its npm scripts) runs.
+  tags: [agent-office-verify]
+  image: node:22-bookworm
+  rules:
+    - if: $DISPATCH_PROMPT || $VISIT_ACTION
+      when: never
+    - if: $CI_PIPELINE_SOURCE != "schedule"
+  variables:
+    GIT_STRATEGY: clone
+    npm_config_cache: $CI_PROJECT_DIR/.npm
+  script:
+    - node -v
+    - npm ci --no-audit --no-fund
+    - npm run typecheck
+    - npm test
+  timeout: 20m
+
+deploy:
+  stage: deploy
+  needs: [verify]
+  rules:
+    - if: $DISPATCH_PROMPT || $VISIT_ACTION
+      when: never
+    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE != "schedule"
+      when: manual
+  resource_group: agent-office-production
+  environment:
+    name: production
+    url: https://office.pursers.ai
+  variables:
+    GIT_STRATEGY: none
+  script:
+    - sudo -n /usr/local/sbin/agent-office-deploy
+
+# Variables: DISPATCH_PROMPT (the task, required), DISPATCH_FLOOR (which floor: its name, or a
+# project's address or group/project; may be left out with one floor), DISPATCH_FROM (who's asking,
+# shown in the office; default "Claude (chat)"), and optionally DISPATCH_PROVIDER, DISPATCH_MODEL,
+# DISPATCH_EFFORT and DISPATCH_WORKTREE (true or false). In an office with accounts the task carries
+# someone's visitor code as its owner, and the new worker runs as that account, on its sign-ins.
+# DISPATCH_OWNER is that code; without it, the job sends VISIT_OWNER_<login>, as visit does below.
+dispatch:
+  stage: dispatch
+  needs: []
+  rules:
+    - if: $DISPATCH_PROMPT && $CI_COMMIT_BRANCH == "main" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE =~ /^(web|api|trigger|chat)$/
+  variables:
+    GIT_STRATEGY: none
+  script:
+    - |
+      node -e '
+        const e = process.env;
+        const task = { prompt: e.DISPATCH_PROMPT, floor: e.DISPATCH_FLOOR || "", from: e.DISPATCH_FROM || "" };
+        for (const k of ["provider", "model", "effort"]) if (e["DISPATCH_" + k.toUpperCase()]) task[k] = e["DISPATCH_" + k.toUpperCase()];
+        if (e.DISPATCH_WORKTREE) task.worktree = e.DISPATCH_WORKTREE !== "false";
+        const login = String(e.GITLAB_USER_LOGIN || "").replace(/[^A-Za-z0-9_]/g, "_");
+        const owner = e.DISPATCH_OWNER || (login ? e["VISIT_OWNER_" + login] : "");
+        if (owner) task.owner = owner;
+        process.stdout.write(JSON.stringify(task));
+      ' | sudo -n /usr/local/sbin/agent-office-dispatch
+
+# Variables: VISIT_ACTION (join, update, leave, inbox, list, help: the office's answer to join or help
+# lists them all, with their fields; see src/server/visit-actions.ts) and VISIT_KEY (the visitor's own
+# name for its session, the same each time). Every other VISIT_<FIELD> is passed on as that field
+# (VISIT_FLOOR, VISIT_FROM, VISIT_STATUS, VISIT_TASK, VISIT_ACTIVITY, VISIT_NOTE, VISIT_PR...), so a
+# new action needs no change here; VISIT_JSON is all of it as one object instead.
+# VISIT_OWNER is an account's visitor code: with it the visitor is that account's, not the office's.
+# Without it, the job sends the project CI/CD variable VISIT_OWNER_<login>, where <login> is the
+# GitLab login that ran the pipeline with every character outside A-Z a-z 0-9 _ made _ (pipelines
+# run as claude.planner send VISIT_OWNER_claude_planner). Keep that variable masked and protected:
+# its owner's agents then never see or pass the code. The job never prints it, only the answer.
+# The job's log ends with the office's answer, with anything typed to the visitor's desk in
+# `messages` (docs/visitors.md).
+visit:
+  stage: dispatch
+  needs: []
+  rules:
+    - if: $VISIT_ACTION && $CI_COMMIT_BRANCH == "main" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE =~ /^(web|api|trigger|chat)$/
+  variables:
+    GIT_STRATEGY: none
+  script:
+    - |
+      node -e '
+        const e = process.env;
+        let b = {};
+        if (e.VISIT_JSON) b = JSON.parse(e.VISIT_JSON);
+        b.action = e.VISIT_ACTION;
+        // Every other VISIT_<FIELD> is that field, so an action the office adds needs no change here.
+        for (const [k, v] of Object.entries(e)) {
+          const m = /^VISIT_([A-Z][A-Z_]*)$/.exec(k);
+          if (m && v && !["ACTION", "JSON", "OWNER"].includes(m[1]) && !m[1].startsWith("OWNER_")) b[m[1].toLowerCase()] = v;
+        }
+        const login = String(e.GITLAB_USER_LOGIN || "").replace(/[^A-Za-z0-9_]/g, "_");
+        const owner = e.VISIT_OWNER || (login ? e["VISIT_OWNER_" + login] : "");
+        if (owner) b.owner = owner;
+        process.stdout.write(JSON.stringify(b));
+      ' | sudo -n /usr/local/sbin/agent-office-dispatch visit
+
+sync-upstream:
+  stage: sync
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SYNC_UPSTREAM == "1"
+  variables:
+    GIT_STRATEGY: none
+  # Needs a masked, protected CI/CD variable UPSTREAM_PUSH_TOKEN: a project access token with
+  # write_repository (role Developer). Pushes only the `upstream-main` branch.
+  script:
+    - rm -rf sync && git init -q sync && cd sync
+    - git fetch -q https://github.com/AgentSystemLabs/agent-office.git main
+    - git push -q "https://sync:${UPSTREAM_PUSH_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" FETCH_HEAD:refs/heads/upstream-main --force
+    - echo "upstream-main is now $(git rev-parse --short FETCH_HEAD). Open an MR upstream-main → main to review."

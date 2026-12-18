@@ -32,7 +32,11 @@ export abstract class PlayerInput {
    */
   onClick: ((ndc: THREE.Vector2) => void) | null = null;
   protected keys = new Set<string>();
-  private drag: { x: number; y: number; moved: number } | null = null;
+  /**
+   * The finger or mouse dragging the view, and how far it went. A second finger on the view makes
+   * it a pinch (`pinch`): it zooms (see features/touch/pinch.ts), so it neither turns nor clicks.
+   */
+  private drag: { id: number; x: number; y: number; moved: number; pinch?: boolean } | null = null;
   /** Set when this browser won't lock the pointer; first person falls back to drag-to-look. */
   private lockFailed = false;
   private lockPending = false;
@@ -63,13 +67,18 @@ export abstract class PlayerInput {
 
   constructor(private dom: HTMLElement) {
     window.addEventListener('keydown', (e) => {
-      if (!this.enabled || isTyping(e)) return;
+      // macOS sends no keyup for a key let go while ⌘ is down, so ⌘D would leave you walking.
+      if (!this.enabled || isTyping(e) || e.metaKey) return;
       this.keys.add(e.code);
       if (e.code === 'Space') e.preventDefault();
     });
-    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
+    window.addEventListener('keyup', (e) => {
+      if (e.key === 'Meta') this.keys.clear();
+      else this.keys.delete(e.code);
+    });
     window.addEventListener('blur', () => {
       this.keys.clear();
+      this.drag = null;
       this.escDownAt = 0;
       this.lockOnEscUp = false;
     });
@@ -93,6 +102,10 @@ export abstract class PlayerInput {
 
     dom.addEventListener('pointerdown', (e) => {
       if (!this.enabled) return;
+      if (this.drag && this.drag.id !== e.pointerId) {
+        this.drag.pinch = true;
+        return;
+      }
       if (this.view === 'first' && e.pointerType === 'mouse' && !this.lockFailed) {
         if (this.locked) {
           if (e.button === 0) this.onClick?.(CENTER);
@@ -101,18 +114,26 @@ export abstract class PlayerInput {
         this.lock();
       }
       // Drag to orbit (third person) or to look around (first person without pointer lock).
-      this.drag = { x: e.clientX, y: e.clientY, moved: 0 };
+      this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: 0 };
     });
     window.addEventListener('pointerup', (e) => {
       const d = this.drag;
+      // The other finger of a pinch: the one that started the drag still has it.
+      if (d && d.id !== e.pointerId) return;
       this.drag = null;
-      // A click that captured the mouse is not also a click on the world.
-      if (!d || d.moved > 5 || !this.enabled || this.locked || this.lockPending || e.target !== dom) return;
+      // A click that captured the mouse is not also a click on the world, nor is a pinch.
+      if (!d || d.pinch || d.moved > 5 || !this.enabled || this.locked || this.lockPending || e.target !== dom) return;
       if (this.view === 'first') this.onClick?.(CENTER);
       else {
         const r = dom.getBoundingClientRect();
         this.onClick?.(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1));
       }
+    });
+    // A drag that ends with no pointerup: the browser took the touch over (a system swipe, a call
+    // coming in). Let it go, or the drag would wait on a finger that's gone, and every touch after
+    // it would count as the second finger of a pinch: no turning and no tapping until a reload.
+    window.addEventListener('pointercancel', (e) => {
+      if (this.drag?.id === e.pointerId) this.drag = null;
     });
     window.addEventListener('pointermove', (e) => {
       const now = performance.now();
@@ -132,11 +153,12 @@ export abstract class PlayerInput {
         this.look(clamp(e.movementX) * LOOK_SPEED, clamp(e.movementY) * LOOK_SPEED);
         return;
       }
-      if (!this.drag) return;
+      if (!this.drag || e.pointerId !== this.drag.id) return;
       const dx = e.clientX - this.drag.x;
       const dy = e.clientY - this.drag.y;
       this.drag.x = e.clientX;
       this.drag.y = e.clientY;
+      if (this.drag.pinch) return;
       this.drag.moved += Math.abs(dx) + Math.abs(dy);
       if (this.view === 'first') this.look(dx * DRAG_LOOK_SPEED, dy * DRAG_LOOK_SPEED);
       else {

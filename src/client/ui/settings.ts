@@ -7,6 +7,7 @@ import type { ThemePick, WebhookKind } from '../../shared/protocol';
 import { THEME_PICKS } from '../../shared/theme';
 import { mapChoices } from '../../shared/maps';
 import { dogSetting } from './settings-dog';
+import { handoffsSetting } from './settings-handoffs';
 import { h, openModal, timeAgo } from './dom';
 import { agentFields, choiceLabel, officeChoice } from './provider';
 import { openPromptEditor, rewrittenPrompts } from './prompts';
@@ -262,9 +263,12 @@ export function openSettings(net: Net, settings: Settings, onChange: (s: Setting
   const hookTest = h('button.btn', { type: 'button' }, 'Send a test');
   const hookRemove = h('button.btn.danger', { type: 'button' }, 'Remove');
   const hookActions = h('div.seg', { style: 'margin-top:8px' }, hookTest, hookRemove);
+  const hookRow = h('div.webhook', {}, hookInput, hookSave);
   const paintHook = () => {
     const { webhook, error, lastSentAt } = store.notify;
-    hookActions.classList.toggle('hidden', !webhook);
+    const admin = store.me.admin;
+    hookRow.classList.toggle('hidden', !admin);
+    hookActions.classList.toggle('hidden', !webhook || !admin);
     hookSave.textContent = webhook ? 'Replace' : 'Save';
     hookStatus.classList.toggle('bad', !!error);
     hookStatus.textContent = !webhook
@@ -272,6 +276,7 @@ export function openSettings(net: Net, settings: Settings, onChange: (s: Setting
       : error
         ? `⚠️ Posting to ${WEBHOOK_NAME[webhook.kind]} (${webhook.hint}) failed: ${error}`
         : `📣 Posting to ${WEBHOOK_NAME[webhook.kind]} (${webhook.hint}), set by ${webhook.by} ${timeAgo(webhook.at)}${lastSentAt ? ` · last message ${timeAgo(lastSentAt)}` : ''}.`;
+    if (!admin) hookStatus.textContent = (webhook ? hookStatus.textContent : 'The office can post to a Slack or Discord channel when a worker needs input or finishes and nobody has its terminal open.') + ' Admins can change it.';
   };
   paintHook();
   const saveHook = () => {
@@ -434,6 +439,7 @@ export function openSettings(net: Net, settings: Settings, onChange: (s: Setting
   dirDefault.addEventListener('click', () => net.send({ t: 'floor.projectsDir', dir: '' }));
 
   // The dog on this floor: its name, breed and coat, for everyone here (see settings-dog.ts).
+  const { section: handoffSection, paint: paintHandoffs } = handoffsSetting(net, (body) => setting('Hand-offs', 'office', ...body));
   const { section: dogSection, paint: paintDog } = dogSetting(net, (body) => setting('Office dog', 'floor', ...body));
 
   // What the sky's doing, and which clock it keeps (see settings-sky.ts).
@@ -457,7 +463,7 @@ export function openSettings(net: Net, settings: Settings, onChange: (s: Setting
     ],
     notify: [
       setting('Desktop notifications', 'you', notifyRow, notifyNote),
-      setting('Team notifications (Slack / Discord)', 'office', h('div.webhook', {}, hookInput, hookSave), hookActions, hookStatus),
+      setting('Team notifications (Slack / Discord)', 'office', hookRow, hookActions, hookStatus),
     ],
     building: [
       setting('Map', 'office', mapRow, mapNote, mapBad),
@@ -470,6 +476,7 @@ export function openSettings(net: Net, settings: Settings, onChange: (s: Setting
       setting('Default worker', 'office', agentNow, agent.element, agentActions, agentNote),
       setting('Worker limit', 'office', limitRow, limitNote),
       setting('Workers whose pull request merged', 'office', leaveRow, leaveNote),
+      handoffSection,
       setting('Prompts', 'office', promptsOpen, promptsNote),
     ],
   };
@@ -513,6 +520,7 @@ export function openSettings(net: Net, settings: Settings, onChange: (s: Setting
   const offTheme = store.on('theme', paintTheme);
   const offMap = store.on('map', paintMap);
   const offLeave = store.on('leaveOnMerge', paintLeave);
+  const offHandoffs = [store.on('handoffs', paintHandoffs), store.on('floors', paintHandoffs)];
   const offLimit = [store.on('machine', paintLimit), store.on('me', paintLimit)];
   const offDir = [store.on('projectsDir', paintDir), store.on('me', paintDir)];
   const offPrompts = [store.on('prompts', paintAgent), store.on('prompts', paintPrompts), store.on('me', paintAgent), store.on('me', paintPrompts)];
@@ -525,6 +533,7 @@ export function openSettings(net: Net, settings: Settings, onChange: (s: Setting
       sky?.off();
       offMap();
       offLeave();
+      offHandoffs.forEach((off) => off());
       offLimit.forEach((off) => off());
       offDir.forEach((off) => off());
       offPrompts.forEach((off) => off());

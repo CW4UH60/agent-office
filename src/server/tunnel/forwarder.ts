@@ -174,7 +174,15 @@ export class Forwarder {
     const headers = this.headers(port, req);
     if (!headers) return refuse(res, 421, `This is localhost:${port}, forwarded by agent-office tunnel. Open it as http://localhost:${port}.`);
     const up = this.office.request(req.method, req.url, headers, (ur) => {
-      res.writeHead(ur.statusCode ?? 502, ur.statusMessage, ur.headers);
+      // An answer Node reads but won't write back out (a status of 099) mustn't end the tunnel.
+      try {
+        res.writeHead(ur.statusCode ?? 502, ur.statusMessage, ur.headers);
+      } catch {
+        ur.resume();
+        up.destroy();
+        if (res.headersSent) return void res.destroy();
+        return refuse(res, 502, `The server on port ${port} answered with something that isn't valid HTTP.`);
+      }
       ur.pipe(res);
       // Cut off halfway (the tunnel dropped): the browser hears so, instead of waiting for the rest.
       ur.on('close', () => {

@@ -14,6 +14,8 @@ export const teamHandlers = {
   'team.invite'(ctx, c, msg) {
     const who = c.peer.name;
     const user = str(msg.github, 64);
+    // Who can SSH into the office's machine is an admin's to say.
+    if (!ctx.meOf(c.accountId).admin) return ctx.sendTo(c, { t: 'team.invited', github: user, error: 'Only admins can invite teammates' });
     void ctx.team.invite(user).then(async (r) => {
       ctx.sendTo(c, { t: 'team.invited', github: user, ...r });
       if ('error' in r) return;
@@ -24,6 +26,7 @@ export const teamHandlers = {
   'team.remove'(ctx, c, msg) {
     const who = c.peer.name;
     const name = str(msg.name, 64);
+    if (!ctx.meOf(c.accountId).admin) return ctx.warn(c, "Only admins can remove someone's access");
     void ctx.team.remove(name).then(async (err) => {
       if (err) return ctx.warn(c, err);
       ctx.toastAll(`${who} removed ${name}'s access`);

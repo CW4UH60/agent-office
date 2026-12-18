@@ -2,9 +2,14 @@ import { existsSync } from 'node:fs';
 import { WebSocket } from 'ws';
 import type { FloorDef } from '../building.js';
 import { Floor, type FloorContext } from '../floor.js';
+import { keyManager } from '../key-manager.js';
+import { ensureOperations, operationsContext } from '../operations.js';
+import { isOperationsFloor } from '../../shared/floors.js';
+import { floorRepo } from '../../shared/remotes.js';
 import { ROOF } from '../../shared/rooftop.js';
 import type { FloorInfo, ServerMsg } from '../../shared/protocol.js';
 import type { Ctx, FloorHelpers, FloorsOpen } from './context.js';
+import { workerKeysGone } from '../key-manager.js';
 import { SLOW_CLIENT_BYTES, type Client } from './client.js';
 
 /** Finding floors, the elevator's list of them, and taking one off the building. */
@@ -15,9 +20,12 @@ export function floorHelpers(ctx: Ctx): FloorHelpers {
     for (const f of ctx.floors.values()) if (f.workers.get(workerId)) return f;
     return undefined;
   };
+  const projects = () => [...ctx.floors.values()].filter((f) => !isOperationsFloor(f));
   const floorInfos = (): FloorInfo[] => [
-    ...[...ctx.floors.values()].map((f) => ({ ...f.info(), ...(ctx.building.isLocal(f.id) ? { local: true } : {}) })),
-    ...ctx.building.pending().map((d) => ({ id: d.id, name: d.name, repo: d.repo, dir: d.dir, palette: d.palette, addedBy: d.addedBy, addedAt: d.addedAt, cloning: true, clone: ctx.building.cloneProgress(d.id), workers: 0, busy: 0, waiting: 0, people: 0, wing: 0 })),
+    ...projects().map((f) => ({ ...f.info(), ...(ctx.building.isLocal(f.id) ? { local: true } : {}) })),
+    ...[...ctx.building.pending(), ...ctx.remotes.pending()].map((d) => ({ id: d.id, name: d.name, repo: floorRepo(d), dir: d.dir, palette: d.palette, addedBy: d.addedBy, addedAt: d.addedAt, cloning: true, clone: ctx.building.cloneProgress(d.id) ?? ctx.remotes.progress(d.id), workers: 0, busy: 0, waiting: 0, people: 0, wing: 0 })),
+    // The office's own floor is over the projects', however many are added.
+    ...[...ctx.floors.values()].filter((f) => isOperationsFloor(f)).map((f) => ({ ...f.info(), ...(keyManager(ctx) ? { staffed: true as const } : {}) })),
   ];
   // The elevator's counts change with every worker update; tell everyone at most a few times a second.
   let floorsSent = '';
@@ -32,16 +40,16 @@ export function floorHelpers(ctx: Ctx): FloorHelpers {
       ctx.broadcast({ t: 'floors', floors: list });
     }, 250);
   };
-  /** Where someone arriving goes: the floor they asked for, else the first one there is. */
-  const arrivalFloor = (wanted: string | null): Floor | undefined => (wanted && ctx.floors.get(wanted)) || ctx.floors.values().next().value;
+  /** Where someone arriving goes: the floor they asked for, else the first project's. Nobody ends up on Operations without asking: with no projects yet, it's the lobby, which asks for one. */
+  const arrivalFloor = (wanted: string | null): Floor | undefined => (wanted && ctx.floors.get(wanted)) || projects()[0];
 
   /**
    * Takes `floor` off the building (already out of floors.json): everyone on it rides the elevator to
-   * the next floor, or out to the lobby if it was the last (the roof goes with it), and its workers stop.
+   * the next project's floor, or out to the lobby if it was the last (the roof goes with it), and its workers stop.
    */
   const closeFloor = (floor: Floor, who: string) => {
     const name = floor.def.name;
-    const next = [...ctx.floors.values()].find((f) => f !== floor);
+    const next = projects().find((f) => f !== floor);
     // The list without it first, so nobody arrives somewhere (the lobby's panel) that still shows it.
     const list = floorInfos().filter((f) => f.id !== floor.id);
     floorsSent = JSON.stringify(list);
@@ -98,11 +106,19 @@ export async function openFloors(ctx: Ctx, hookPort: number): Promise<FloorsOpen
     },
     workerChanged: (floor, w) => {
       if (typeof w === 'string') {
+        ctx.access.gone(w);
+        ctx.secrets.workerGone(w);
+        workerKeysGone(ctx, w);
         ctx.webhook.onWorkerGone(w);
         ctx.pumpQueues(floor);
-      } else ctx.webhook.onWorker(w);
+      } else {
+        ctx.webhook.onWorker(w);
+        // What it spent since the last look goes on whoever is driving it, when that's a guest.
+        ctx.access.meter(w.id, w.usage);
+      }
       ctx.machine.workersChanged();
       ctx.floorsChanged();
+      ctx.tokens.changed();
     },
     people: (floor) => {
       let n = 0;
@@ -118,6 +134,9 @@ export async function openFloors(ctx: Ctx, hookPort: number): Promise<FloorsOpen
     lent: (floor) => [...floors.values()].some((f) => f !== floor && worksIn(f, floor)),
     locksUp: () => !!ctx.maps.plan().sendHome?.keeps,
     runAs: ctx.signins,
+    // The accounts and the shared password as they are now, at each hire (see workers/hiring.ts).
+    hiring: { account: (id) => !!ctx.accounts.get(id), guestIn: () => ctx.accounts.sharedPassword, noAccounts: () => !ctx.accounts.any },
+    secrets: ctx.secrets,
     ghAs: (owner) => (owner ? ctx.signins.ghAs(owner) : undefined),
   };
   /** Whether a worker on `from` works in `on`'s project too (see WorkerInfo.repos). */
@@ -128,7 +147,7 @@ export async function openFloors(ctx: Ctx, hookPort: number): Promise<FloorsOpen
       return undefined;
     }
     try {
-      const floor = new Floor(def, floorContext);
+      const floor = new Floor(def, isOperationsFloor(def) ? operationsContext(ctx, def, floorContext) : floorContext);
       floors.set(def.id, floor);
       return floor;
     } catch (err) {
@@ -139,6 +158,8 @@ export async function openFloors(ctx: Ctx, hookPort: number): Promise<FloorsOpen
   // Started in a project: it's a floor too (the one it has always been).
   if (cfg.project) ctx.building.ensureLocal(cfg.project, 'the office');
   for (const def of ctx.building.list()) openFloor(def);
+  const operations = await ensureOperations(cfg.dataDir, cfg.operations);
+  if (operations) openFloor(operations);
   // Clones keep the elevator's progress up to date, and ones the last office left running carry on.
   ctx.building.watchClones(ctx.floorsChanged);
   ctx.building.resumeClones((r) => {
